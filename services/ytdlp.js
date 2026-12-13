@@ -160,22 +160,108 @@ function parseSupportedUrl(value) {
 }
 
 // ============================================================
-// getMetadata (sin comentarios)
+//  Helpers de normalización de metadatos
+// ============================================================
+
+/**
+ * Devuelve la mejor miniatura disponible de un nodo de yt-dlp.
+ * yt-dlp puede entregar `thumbnail` (string) o `thumbnails` (array con nulls).
+ */
+function pickThumbnail(node) {
+  if (!node || typeof node !== 'object') return '';
+  if (typeof node.thumbnail === 'string' && node.thumbnail.trim()) return node.thumbnail.trim();
+  if (Array.isArray(node.thumbnails)) {
+    const valid = node.thumbnails.filter(t => t && typeof t.url === 'string' && t.url.trim());
+    if (valid.length > 0) {
+      const best = valid.reduce((a, b) => ((Number(b.width) || 0) >= (Number(a.width) || 0) ? b : a));
+      return best.url.trim();
+    }
+  }
+  return '';
+}
+
+function firstText(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+/**
+ * Detecta si la URL debe procesarse como playlist/álbum.
+ * Un enlace de video con parámetro `list=` se trata como video individual.
+ */
+function detectPlaylistUrl(parsedUrl) {
+  const host = parsedUrl.hostname.toLowerCase();
+  const isBandcamp = host === 'bandcamp.com' || host.endsWith('.bandcamp.com');
+  if (isBandcamp) return /\/album\//i.test(parsedUrl.pathname);
+  if (!parsedUrl.searchParams.get('list')) return false;
+  return !/^[A-Za-z0-9_-]{11}$/.test(parsedUrl.searchParams.get('v') || '');
+}
+
+/**
+ * Normaliza las pistas de una playlist.
+ * IMPORTANTE: con `--ignore-errors`, yt-dlp inserta `null` en `entries`
+ * cuando una pista es privada, eliminada o está bloqueada por región.
+ * Antes eso rompía todo el flujo con "Cannot read properties of null".
+ */
+function mapPlaylistEntries(rawEntries) {
+  const entries = [];
+  let totalSeconds = 0;
+
+  rawEntries.forEach((entry, index) => {
+    if (!entry || typeof entry !== 'object') {
+      log(`⚠️ Pista ${index + 1} no disponible en la playlist, se omite.`);
+      return;
+    }
+
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const youtubeId = /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+    const directUrl = [entry.webpage_url, entry.original_url, entry.url]
+      .find(candidate => typeof candidate === 'string' && /^https?:\/\//i.test(candidate)) || '';
+    const entryUrl = directUrl || (youtubeId ? `https://www.youtube.com/watch?v=${youtubeId}` : '');
+    if (!entryUrl) {
+      log(`⚠️ Pista ${index + 1} sin URL reproducible, se omite.`);
+      return;
+    }
+
+    const seconds = Number(entry.duration);
+    const hasSeconds = Number.isFinite(seconds) && seconds > 0;
+    if (hasSeconds) totalSeconds += seconds;
+
+    entries.push({
+      title: firstText(entry.title) || `Pista ${index + 1}`,
+      url: entryUrl,
+      duration: hasSeconds
+        ? firstText(entry.duration_string) || formatDuration(seconds)
+        : firstText(entry.duration_string) || '--:--',
+      thumbnail: pickThumbnail(entry) || (youtubeId ? `https://i.ytimg.com/vi/${youtubeId}/mqdefault.jpg` : ''),
+      artist: firstText(entry.artist, entry.uploader, entry.creator),
+    });
+  });
+
+  return { entries, totalSeconds };
+}
+
+// ============================================================
+// getMetadata
 // ============================================================
 async function getMetadata(url) {
   if (!url || !url.trim()) throw new Error('❌ URL vacía o inválida');
-  const parsedUrl = parseSupportedUrl(url.trim());
-  log(`🔍 Obteniendo metadatos para: ${url}`);
+  const cleanUrl = url.trim();
+  const parsedUrl = parseSupportedUrl(cleanUrl);
+  const isPlaylistUrl = detectPlaylistUrl(parsedUrl);
+  log(`🔍 Obteniendo metadatos para: ${cleanUrl}${isPlaylistUrl ? ' (playlist)' : ''}`);
 
-  const isBandcampAlbum =
-    (parsedUrl.hostname === 'bandcamp.com' || parsedUrl.hostname.endsWith('.bandcamp.com')) &&
-    /\/album\//i.test(parsedUrl.pathname);
-  const isPlaylistUrl = (url.includes('list=') && !url.includes('watch?v=')) || isBandcampAlbum;
-  const args = ['-J', '--encoding', 'utf-8', '--js-runtimes', 'deno', '--ignore-errors'];
-  if (!isPlaylistUrl) {
+  const args = ['-J', '--encoding', 'utf-8', '--js-runtimes', 'deno'];
+  if (isPlaylistUrl) {
+    // --flat-playlist evita descargar los metadatos completos de cada pista:
+    // una playlist de 50 canciones pasa de minutos a segundos.
+    args.push('--flat-playlist');
+  } else {
     args.push('--no-playlist');
   }
-  args.push(url);
+  args.push('--ignore-errors', cleanUrl);
 
   return new Promise((resolve, reject) => {
     const proc = spawn(ytDlpPath, args, {
@@ -217,50 +303,59 @@ async function getMetadata(url) {
         return;
       }
 
-      if (json === null || typeof json !== 'object') {
+      if (json === null || typeof json !== 'object' || Array.isArray(json)) {
         log(`❌ JSON es null o no es un objeto. stdout (primeros 200): ${stdout.substring(0, 200)}`);
-        reject(new Error(`Respuesta JSON inválida (null o no objeto).`));
+        reject(new Error('El servicio de descarga devolvió una respuesta no válida. Revisa el enlace e inténtalo de nuevo.'));
         return;
       }
 
       try {
         const result = {
-          title: json.title || 'Título no disponible',
-          artist: json.artist || json.uploader || json.creator || json.channel || 'Artista desconocido',
-          duration: json.duration_string || (json.duration ? formatDuration(json.duration) : '0:00'),
-          description: json.description || '',
-          thumbnailUrl: json.thumbnail ||
-            (Array.isArray(json.thumbnails) && json.thumbnails.length
-              ? json.thumbnails[json.thumbnails.length - 1].url
-              : '') ||
-            'https://img.youtube.com/vi/default.jpg',
+          title: '',
+          artist: '',
+          duration: '',
+          description: '',
+          thumbnailUrl: '',
           chapters: [],
           isPlaylist: false,
           entries: [],
         };
 
-        if (json.entries && Array.isArray(json.entries) && json.entries.length > 0) {
-          result.isPlaylist = true;
-          result.entries = json.entries.map(entry => ({
-            title: entry.title || 'Pista sin título',
-            url: entry.webpage_url || entry.original_url || entry.url ||
-              (entry.id ? `https://www.youtube.com/watch?v=${entry.id}` : ''),
-            duration: entry.duration_string || (entry.duration ? formatDuration(entry.duration) : '0:00'),
-            thumbnail: entry.thumbnail ||
-              (Array.isArray(entry.thumbnails) && entry.thumbnails.length
-                ? entry.thumbnails[entry.thumbnails.length - 1].url
-                : ''),
-            artist: entry.artist || entry.uploader || entry.creator || '',
-          }));
-          result.title = json.title || 'Playlist';
-          result.artist = json.artist || json.uploader || 'Varios Artistas';
-          result.duration = '--:--';
-        } else {
-          let chapters = [];
-          let totalDuration = json.duration || 0;
+        const rawEntries = Array.isArray(json.entries) ? json.entries : null;
+        const looksLikePlaylist = rawEntries !== null && (rawEntries.length > 0 || json._type === 'playlist');
 
-          if (json.chapters && Array.isArray(json.chapters) && json.chapters.length > 0) {
+        if (looksLikePlaylist) {
+          const { entries, totalSeconds } = mapPlaylistEntries(rawEntries);
+          if (entries.length === 0) {
+            const unavailable = new Error(
+              'La playlist no contiene pistas disponibles. Puede que sean privadas, eliminadas o estén bloqueadas por región.'
+            );
+            unavailable.expose = true;
+            throw unavailable;
+          }
+
+          result.isPlaylist = true;
+          result.entries = entries;
+          result.title = firstText(json.title) || 'Playlist sin título';
+          result.artist = firstText(json.artist, json.uploader, json.creator, json.channel) || 'Varios artistas';
+          result.description = typeof json.description === 'string' ? json.description : '';
+          result.thumbnailUrl = pickThumbnail(json) || entries.find(entry => entry.thumbnail)?.thumbnail || '';
+          result.duration = totalSeconds > 0 ? formatDuration(totalSeconds) : '--:--';
+          log(`🎵 Playlist detectada: ${entries.length} pista(s) válida(s) de ${rawEntries.length} recibida(s)`);
+        } else {
+          result.title = firstText(json.title) || 'Título no disponible';
+          result.artist = firstText(json.artist, json.uploader, json.creator, json.channel) || 'Artista desconocido';
+          result.duration = firstText(json.duration_string) ||
+            (Number(json.duration) > 0 ? formatDuration(Number(json.duration)) : '0:00');
+          result.description = typeof json.description === 'string' ? json.description : '';
+          result.thumbnailUrl = pickThumbnail(json) || 'https://img.youtube.com/vi/default.jpg';
+
+          let chapters = [];
+          let totalDuration = Number(json.duration) || 0;
+
+          if (Array.isArray(json.chapters) && json.chapters.some(ch => ch && typeof ch === 'object')) {
             const nativeChapters = json.chapters
+              .filter(ch => ch && typeof ch === 'object')
               .map(ch => ({
                 title: String(ch.title || '').trim(),
                 start: Number(ch.start_time),
@@ -307,7 +402,12 @@ async function getMetadata(url) {
       } catch (err) {
         log(`❌ Error procesando datos: ${err.message}`);
         log(`📄 json parseado (primeros 200): ${JSON.stringify(json).substring(0, 200)}`);
-        reject(new Error(`Error al procesar respuesta: ${err.message}`));
+        if (err && err.expose) {
+          // Errores ya redactados para el usuario final
+          reject(err);
+        } else {
+          reject(new Error(`Error al procesar respuesta: ${err.message}`));
+        }
       }
     });
   });
@@ -385,6 +485,9 @@ async function download(item, outputFolder, onProgress) {
     fs.ensureDirSync(albumFolder);
     let trackNum = 1;
     const totalTracks = entries.length;
+    if (totalTracks === 0) {
+      throw new Error('La playlist no tiene pistas descargables. Revisa el enlace e inténtalo de nuevo.');
+    }
 
     for (const entry of entries) {
       const trackTitle = entry.title || `Pista ${trackNum}`;

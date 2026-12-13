@@ -3,27 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Editor de Capítulos</title>
+  <meta name="color-scheme" content="dark" />
+  <title>Editor de Capítulos · OMC Downloader</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Fira+Code:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <link rel="stylesheet" href="chapterwindow.css" />
 </head>
 <body>
-  <!-- OVERLAY DE CARGA CON ANIMACIÓN -->
-  <div id="loading-overlay">
+  <!-- OVERLAY DE CARGA -->
+  <div id="loading-overlay" role="status" aria-live="polite" aria-label="Preparando audio para edición">
     <div class="loader-container">
-      <div class="loader-spinner">
+      <div class="loader-spinner" aria-hidden="true">
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
       </div>
-      <p class="loader-text">Descargando audio...</p>
-      <div class="loader-progress">
+      <p class="loader-text">Preparando el audio para edición...</p>
+      <div class="loader-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
         <div class="loader-progress-bar" id="loader-progress-bar" style="width:0%;"></div>
       </div>
       <span class="loader-percent" id="loader-percent">0%</span>
@@ -31,20 +32,27 @@
   </div>
 
   <!-- VENTANA PRINCIPAL -->
-  <div id="editor-container">
+  <div id="editor-container" role="application" aria-label="Editor de capítulos">
     <!-- HEADER -->
     <header class="editor-header">
-      <h1><i class="fas fa-scissors" style="color:var(--color-accent);"></i> Editor de Capítulos</h1>
-      <button id="btn-close" title="Cerrar"><i class="fas fa-times"></i></button>
+      <div class="editor-header-title">
+        <span class="editor-eyebrow">OMC Downloader · Edición</span>
+        <h1><i class="fas fa-scissors" aria-hidden="true"></i> Editor de Capítulos</h1>
+        <span class="editor-subtitle">Marca inicio y fin de cada pista; escucha el audio antes de dividir.</span>
+      </div>
+      <button id="btn-close" type="button" title="Cerrar el editor" aria-label="Cerrar el editor">
+        <i class="fas fa-times" aria-hidden="true"></i>
+      </button>
     </header>
 
     <!-- REPRODUCTOR -->
-    <section class="player-section">
+    <section class="player-section" aria-label="Reproductor y marcado de tiempos">
       <audio id="audio-player" style="display:none;"></audio>
-      
+
       <!-- Barra de progreso -->
       <div class="progress-container">
-        <div class="progress-bar" id="progress-bar">
+        <div class="progress-bar" id="progress-bar" role="slider" tabindex="0"
+             aria-label="Posición del audio" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
           <div class="progress-fill" id="progress-fill" style="width:0%;"></div>
           <div class="chapter-markers" id="chapter-markers"></div>
         </div>
@@ -54,42 +62,69 @@
         </div>
       </div>
 
-      <!-- Controles centrados -->
+      <!-- Controles -->
       <div class="controls-row">
-        <button id="btn-play" class="btn btn-success"><i class="fas fa-play"></i> Reproducir</button>
-        <button id="btn-pause" class="btn btn-success" style="display:none;"><i class="fas fa-pause"></i> Pausa</button>
-        <button id="btn-mark-start" class="btn btn-secondary"><i class="fas fa-play"></i> Marcar Inicio</button>
-        <button id="btn-mark-end" class="btn btn-secondary"><i class="fas fa-stop"></i> Marcar Fin</button>
+        <button id="btn-play" type="button" class="btn btn-success">
+          <i class="fas fa-play" aria-hidden="true"></i> Reproducir
+        </button>
+        <button id="btn-pause" type="button" class="btn btn-success" style="display:none;">
+          <i class="fas fa-pause" aria-hidden="true"></i> Pausar
+        </button>
+        <button id="btn-mark-start" type="button" class="btn btn-secondary"
+                title="Usa el tiempo actual como inicio del capítulo">
+          <i class="fas fa-play" aria-hidden="true"></i> Marcar Inicio
+        </button>
+        <button id="btn-mark-end" type="button" class="btn btn-secondary"
+                title="Usa el tiempo actual como fin del capítulo">
+          <i class="fas fa-stop" aria-hidden="true"></i> Marcar Fin
+        </button>
       </div>
 
-      <!-- Inputs manuales con botones + y - -->
+      <!-- Ajuste manual de tiempos -->
       <div class="manual-inputs">
         <div class="time-group">
-          <label>Inicio</label>
-          <input type="text" id="manual-start" placeholder="00:00:00" />
+          <label for="manual-start">Inicio</label>
+          <input type="text" id="manual-start" placeholder="00:00:00" inputmode="numeric"
+                 aria-label="Tiempo de inicio del capítulo" />
           <div class="time-btn-group">
-            <button class="time-btn" data-target="manual-start" data-dir="1"><i class="fas fa-chevron-up"></i></button>
-            <button class="time-btn" data-target="manual-start" data-dir="-1"><i class="fas fa-chevron-down"></i></button>
+            <button type="button" class="time-btn" data-target="manual-start" data-dir="1"
+                    aria-label="Sumar un segundo al inicio"><i class="fas fa-chevron-up" aria-hidden="true"></i></button>
+            <button type="button" class="time-btn" data-target="manual-start" data-dir="-1"
+                    aria-label="Restar un segundo al inicio"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
           </div>
         </div>
         <div class="time-group">
-          <label>Fin</label>
-          <input type="text" id="manual-end" placeholder="00:00:00" />
+          <label for="manual-end">Fin</label>
+          <input type="text" id="manual-end" placeholder="00:00:00" inputmode="numeric"
+                 aria-label="Tiempo de fin del capítulo" />
           <div class="time-btn-group">
-            <button class="time-btn" data-target="manual-end" data-dir="1"><i class="fas fa-chevron-up"></i></button>
-            <button class="time-btn" data-target="manual-end" data-dir="-1"><i class="fas fa-chevron-down"></i></button>
+            <button type="button" class="time-btn" data-target="manual-end" data-dir="1"
+                    aria-label="Sumar un segundo al fin"><i class="fas fa-chevron-up" aria-hidden="true"></i></button>
+            <button type="button" class="time-btn" data-target="manual-end" data-dir="-1"
+                    aria-label="Restar un segundo al fin"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
           </div>
         </div>
       </div>
     </section>
 
     <!-- LISTA DE CAPÍTULOS -->
-    <section class="chapters-section">
-      <div id="chapters-list"></div>
+    <section class="chapters-section" aria-label="Capítulos del audio">
+      <div class="section-head">
+        <h2><i class="fas fa-list-ol" aria-hidden="true"></i> Capítulos</h2>
+        <span class="field-hint">Mantén pulsado <strong>+</strong> / <strong>−</strong> para ajustar rápido.</span>
+      </div>
+
+      <div id="chapters-list" role="list" aria-label="Lista de capítulos"></div>
+
       <div class="chapters-actions">
-        <button id="btn-add" class="btn btn-secondary"><i class="fas fa-plus"></i> Añadir capítulo</button>
-        <button id="btn-cancel" class="btn btn-secondary">Cancelar</button>
-        <button id="btn-save" class="btn btn-success"><i class="fas fa-save"></i> Guardar</button>
+        <button id="btn-add" type="button" class="btn btn-secondary"
+                title="Añade un capítulo empezando en el tiempo actual">
+          <i class="fas fa-plus" aria-hidden="true"></i> Añadir capítulo
+        </button>
+        <button id="btn-cancel" type="button" class="btn btn-secondary">Cancelar</button>
+        <button id="btn-save" type="button" class="btn btn-success">
+          <i class="fas fa-save" aria-hidden="true"></i> Guardar capítulos
+        </button>
       </div>
     </section>
   </div>

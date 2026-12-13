@@ -365,6 +365,12 @@
     const percent = (state.currentTime / state.totalDuration) * 100 || 0;
     dom.progressFill.style.width = Math.min(100, percent) + '%';
     dom.currentTimeDisplay.textContent = formatTime(state.currentTime);
+    // Sincroniza el estado accesible de la barra (role="slider")
+    if (dom.progressBar) {
+      dom.progressBar.setAttribute('aria-valuemax', String(Math.round(state.totalDuration || 0)));
+      dom.progressBar.setAttribute('aria-valuenow', String(Math.round(state.currentTime || 0)));
+      dom.progressBar.setAttribute('aria-valuetext', formatTime(state.currentTime));
+    }
     if (document.activeElement !== dom.manualStart) {
       dom.manualStart.value = formatTime(Math.round(state.currentTime));
     }
@@ -412,6 +418,47 @@
 
   window.addEventListener('mouseup', () => {
     isDragging = false;
+  });
+
+  // Navegación por teclado en la barra de progreso (accesibilidad)
+  dom.progressBar.addEventListener('keydown', (e) => {
+    if (!state.totalDuration) return;
+    const step = e.shiftKey ? 10 : 1;
+    let delta = 0;
+
+    switch (e.key) {
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        delta = -step;
+        break;
+      case 'ArrowRight':
+      case 'ArrowUp':
+        delta = step;
+        break;
+      case 'Home':
+        e.preventDefault();
+        dom.audio.currentTime = 0;
+        state.currentTime = 0;
+        updateProgressDisplay();
+        return;
+      case 'End':
+        e.preventDefault();
+        dom.audio.currentTime = Math.max(0, state.totalDuration - 0.1);
+        state.currentTime = dom.audio.currentTime;
+        updateProgressDisplay();
+        return;
+      default:
+        return;
+    }
+
+    e.preventDefault();
+    const target = Math.min(
+      state.totalDuration,
+      Math.max(0, state.currentTime + delta)
+    );
+    dom.audio.currentTime = target;
+    state.currentTime = target;
+    updateProgressDisplay();
   });
 
   // ============================================================

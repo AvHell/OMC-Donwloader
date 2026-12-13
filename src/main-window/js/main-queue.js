@@ -1,17 +1,24 @@
 /**
  * main-queue.js
- * Gestión de la cola de descargas y renderizado de la UI
- * 
- * MODIFICACIONES:
- * - Botón "Limpiar cola" en el header (se enlaza con btn-clear-queue)
- * - El botón se deshabilita si la cola está vacía y se habilita al agregar items
- * - Corregida la apertura de carpeta: extrae el directorio sin require('path')
+ * Gestión de la cola de descargas y renderizado de la UI.
+ *
+ * DISEÑO (rendimiento)
+ * - Los eventos de los botones se resuelven por delegación sobre #queue-list,
+ *   ligada una única vez en init(): no se reinstalan listeners en cada render.
+ * - El progreso de una descarga NO re-renderiza la lista completa. Se parchean
+ *   sólo los nodos afectados (barra + estado + velocidad) y como máximo una vez
+ *   por frame con requestAnimationFrame.
+ * - Un único punto de verdad para el estado de los botones (play / limpiar cola).
  */
 
 const QueueManager = (() => {
   let queue = [];
   let api = null;
   let elements = {};
+  let eventsBound = false;
+
+  const pendingPatches = new Set();
+  let patchScheduled = false;
 
   function escapeMarkup(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, character => ({
@@ -28,75 +35,124 @@ const QueueManager = (() => {
       const url = new URL(value);
       if (['http:', 'https:'].includes(url.protocol)) return url.href;
     } catch (err) {
-      return 'https://img.youtube.com/vi/default.jpg';
+      return OMC.utils.DEFAULT_THUMBNAIL;
     }
-    return 'https://img.youtube.com/vi/default.jpg';
+    return OMC.utils.DEFAULT_THUMBNAIL;
   }
 
+  function clampPercent(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.min(100, Math.max(0, number));
+  }
+
+  // ============================================================
+  //  INICIALIZACIÓN
+  // ============================================================
   function init(apiRef, domElements) {
     api = apiRef;
     elements = domElements;
     if (!elements.queueList) {
       console.warn('⚠️ queueList no encontrado, el renderizado no funcionará');
     }
+    bindDelegatedEvents();
     render();
 
-    // Enlazar botón de limpiar cola (si existe en el DOM)
     const clearBtn = document.getElementById('btn-clear-queue');
-    if (clearBtn) {
-      clearBtn.addEventListener('click', clearQueue);
-      // Inicialmente deshabilitado
-      clearBtn.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+  }
+
+  function bindDelegatedEvents() {
+    if (eventsBound) return;
+    eventsBound = true;
+
+    if (elements.queueList) {
+      elements.queueList.addEventListener('click', onQueueClick);
     }
+
+    const clearBtn = document.getElementById('btn-clear-queue');
+    if (clearBtn) clearBtn.addEventListener('click', clearQueue);
+  }
+
+  function onQueueClick(event) {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const id = button.dataset.id;
+    if (!id) return;
+
+    const item = queue.find(entry => entry.id === id);
+    if (!item) return;
+
+    if (button.classList.contains('edit-btn')) {
+      ModalManager.openEdit(item);
+      return;
+    }
+    if (button.classList.contains('folder-btn')) {
+      openItemFolder(item);
+      return;
+    }
+    if (button.classList.contains('delete-btn')) {
+      deleteItem(id);
+    }
+  }
+
+  function openItemFolder(item) {
+    if (!item.finalPath) {
+      Toast.warning('Carpeta no disponible', 'La descarga aún no se ha completado o la ruta no es válida.');
+      return;
+    }
+    const separator = item.finalPath.includes('\\') ? '\\' : '/';
+    const parts = item.finalPath.split(separator);
+    parts.pop();
+    const folder = parts.join(separator) || '.';
+    api.shell.openPath(folder).catch(() => {
+      Toast.error('No se pudo abrir la carpeta', 'Comprueba que la ruta siga existiendo en el disco.');
+    });
   }
 
   function getQueue() {
     return queue;
   }
 
-  // ---------- LIMPIAR COLA ----------
-  function clearQueue() {
-    if (queue.length === 0) return;
-    // No permitir limpiar si hay descargas en curso
-    if (queue.some(item => item.isDownloading)) {
-      Toast.warning('No se puede limpiar', 'Hay descargas en curso.');
-      return;
+  // ============================================================
+  //  ESTADO DE BOTONES
+  // ============================================================
+  function refreshButtons() {
+    const clearBtn = document.getElementById('btn-clear-queue');
+    if (clearBtn) clearBtn.disabled = queue.length === 0;
+    if (elements.btnStart) {
+      elements.btnStart.disabled = !queue.some(item => !item.isCompleted && !item.isDownloading);
     }
-    Toast.confirm(
-      '¿Limpiar toda la cola?',
-      'Se eliminarán todos los elementos pendientes y completados.',
-      'Limpiar', 'Cancelar'
-    ).then(result => {
-      if (result.isConfirmed) {
-        queue = [];
-        render();
-        if (elements.btnStart) elements.btnStart.disabled = true;
-        // Deshabilitar botón de limpiar
-        const clearBtn = document.getElementById('btn-clear-queue');
-        if (clearBtn) clearBtn.disabled = true;
-        Toast.show('🧹 Cola limpiada.', 'info');
-        if (typeof window.sendLog === 'function') {
-          window.sendLog('info', '🧹 Cola limpiada completamente.');
-        }
-      }
-    });
   }
 
-  // ---------- AÑADIR ITEM ----------
+  function updateQueueCount() {
+    if (!elements.queueCount) return;
+    if (queue.length === 0) {
+      elements.queueCount.textContent = 'Sin elementos';
+      return;
+    }
+    const pending = queue.filter(item => !item.isCompleted).length;
+    const done = queue.length - pending;
+    const parts = [`${pending} pendiente${pending === 1 ? '' : 's'}`];
+    if (done > 0) parts.push(`${done} completado${done === 1 ? '' : 's'}`);
+    elements.queueCount.textContent = parts.join(' · ');
+  }
+
+  // ============================================================
+  //  OPERACIONES
+  // ============================================================
   function addItem(itemData) {
-    const exists = queue.some(q => q.url === itemData.url && !q.isCompleted);
-    if (exists) {
-      Toast.error('Enlace duplicado', 'Este enlace ya está en la cola y no ha sido completado.');
-      if (typeof window.sendLog === 'function') {
-        window.sendLog('warning', `⚠️ Enlace duplicado: ${itemData.url}`);
-      }
+    const duplicated = queue.some(entry => entry.url === itemData.url && !entry.isCompleted);
+    if (duplicated) {
+      Toast.error('Enlace duplicado', 'Este enlace ya está en la cola y todavía no se ha completado.');
+      console.warn(`⚠️ Enlace duplicado: ${itemData.url}`);
       return false;
     }
 
-    if (itemData.chapters && Array.isArray(itemData.chapters)) {
-      itemData.chapters = itemData.chapters.map(c => ({
-        ...c,
-        isSelected: c.isSelected !== undefined ? c.isSelected : true,
+    if (Array.isArray(itemData.chapters)) {
+      itemData.chapters = itemData.chapters.map(chapter => ({
+        ...chapter,
+        isSelected: chapter.isSelected !== undefined ? chapter.isSelected : true,
       }));
     }
 
@@ -110,206 +166,215 @@ const QueueManager = (() => {
       finalPath: '',
     };
 
-    console.log('📦 Nuevo item agregado a la cola:', {
+    console.log('📦 Nuevo elemento en la cola:', {
       id: newItem.id,
       title: newItem.title,
       chapters: newItem.chapters?.length || 0,
       splitChapters: newItem.splitChapters,
     });
-    if (typeof window.sendLog === 'function') {
-      window.sendLog('success', `📦 Nuevo item agregado: ${newItem.title || 'Sin título'}`);
-    }
 
     queue.push(newItem);
     render();
-    // Habilitar botones de inicio y limpiar
-    if (elements.btnStart) elements.btnStart.disabled = false;
-    const clearBtn = document.getElementById('btn-clear-queue');
-    if (clearBtn) clearBtn.disabled = false;
-    Toast.success('¡Agregado!', 'El enlace se ha añadido a la cola.');
+    refreshButtons();
+    Toast.success('Añadido a la cola', 'El elemento quedó listo para descargar.');
     return true;
   }
 
-  // ---------- ELIMINAR ITEM ----------
-  function deleteItem(id) {
-    const item = queue.find(q => q.id === id);
-    if (!item) return;
-    Toast.confirm(
-      '¿Eliminar elemento?',
-      `¿Estás seguro de eliminar "${item.title || 'este elemento'}" de la cola?`,
-      'Eliminar', 'Cancelar'
-    ).then(result => {
-      if (result.isConfirmed) {
-        const index = queue.findIndex(q => q.id === id);
-        if (index !== -1) {
-          queue.splice(index, 1);
-          render();
-          if (queue.length === 0) {
-            if (elements.btnStart) elements.btnStart.disabled = true;
-            const clearBtn = document.getElementById('btn-clear-queue');
-            if (clearBtn) clearBtn.disabled = true;
-          }
-          Toast.show('Elemento removido.', 'success');
-          if (typeof window.sendLog === 'function') {
-            window.sendLog('info', `🗑️ Elemento eliminado: ${item.title || 'Sin título'}`);
-          }
-        }
-      }
-    });
-  }
-
-  // ---------- ACTUALIZAR ITEM ----------
   function updateItem(id, newData) {
-    const index = queue.findIndex(q => q.id === id);
+    const index = queue.findIndex(entry => entry.id === id);
     if (index === -1) return false;
     queue[index] = { ...queue[index], ...newData };
     render();
-    if (typeof window.sendLog === 'function') {
-      window.sendLog('info', `📝 Item actualizado: ${queue[index].title || 'Sin título'}`);
-    }
+    console.log(`📝 Elemento actualizado: ${queue[index].title || 'Sin título'}`);
     return true;
   }
 
-  // ---------- RENDER ----------
+  function deleteItem(id) {
+    const item = queue.find(entry => entry.id === id);
+    if (!item) return;
+
+    Toast.confirm(
+      '¿Quitar de la cola?',
+      `Se eliminará "${item.title || 'este elemento'}" de la lista. El archivo descargado no se borra.`,
+      'Quitar', 'Cancelar'
+    ).then(result => {
+      if (!result.isConfirmed) return;
+      queue = queue.filter(entry => entry.id !== id);
+      render();
+      refreshButtons();
+      Toast.show('Elemento retirado de la cola.', 'success');
+      console.log(`🗑️ Elemento eliminado: ${item.title || 'Sin título'}`);
+    });
+  }
+
+  function clearQueue() {
+    if (queue.length === 0) return;
+    if (queue.some(item => item.isDownloading)) {
+      Toast.warning('No se puede limpiar', 'Hay descargas en curso. Espera a que terminen.');
+      return;
+    }
+    Toast.confirm(
+      '¿Limpiar toda la cola?',
+      'Se eliminarán de la lista todos los elementos pendientes y completados.',
+      'Limpiar', 'Cancelar'
+    ).then(result => {
+      if (!result.isConfirmed) return;
+      queue = [];
+      render();
+      refreshButtons();
+      Toast.show('🧹 Cola limpiada.', 'info');
+      console.log('🧹 Cola limpiada completamente');
+    });
+  }
+
+  // ============================================================
+  //  RENDER
+  // ============================================================
+  function statusColor(item) {
+    if (item.isCompleted) return 'var(--color-success)';
+    if (item.isDownloading) return 'var(--color-warning)';
+    return 'var(--text-dim)';
+  }
+
+  function statusIcon(item) {
+    if (item.isCompleted) return 'fa-check-circle';
+    if (item.isDownloading) return 'fa-spinner fa-spin';
+    return 'fa-clock';
+  }
+
+  function renderItem(item) {
+    const progress = clampPercent(item.progress);
+    const chaptersCount = item.chapters?.filter(chapter => chapter.isSelected).length || 0;
+    const playlistCount = item.entries?.length || 0;
+    const itemId = escapeMarkup(item.id);
+    const tags = [];
+
+    tags.push(`<span class="meta-tag format"><i class="fas fa-music" aria-hidden="true"></i> MP3 · 320 kbps</span>`);
+    if (item.isPlaylist && playlistCount > 0) {
+      tags.push(`<span class="meta-tag chapters"><i class="fas fa-list" aria-hidden="true"></i> Playlist · ${playlistCount} pistas</span>`);
+    }
+    if (chaptersCount > 0) {
+      tags.push(`<span class="meta-tag chapters"><i class="fas fa-scissors" aria-hidden="true"></i> ${chaptersCount} pistas</span>`);
+    }
+
+    return `
+      <div class="queue-item" data-id="${itemId}">
+        <div class="thumbnail" style="background-image: url(&quot;${escapeMarkup(getThumbnailUrl(item.thumbnailUrl))}&quot;);">
+          ${item.isCompleted ? '<div class="completed-badge"><i class="fas fa-check" aria-hidden="true"></i></div>' : ''}
+        </div>
+        <div class="item-info">
+          <div class="item-title">${escapeMarkup(item.title || 'Sin título')}</div>
+          <div class="item-artist"><i class="fas fa-user" aria-hidden="true"></i> ${escapeMarkup(item.artist || 'Desconocido')}</div>
+          <div class="item-meta">
+            <span class="meta-tag duration"><i class="far fa-clock" aria-hidden="true"></i> ${escapeMarkup(item.duration || '--:--')}</span>
+            ${tags.join('')}
+          </div>
+        </div>
+        <div class="item-progress">
+          <div class="progress-status" style="color:${statusColor(item)}">
+            <i class="fas ${statusIcon(item)}" aria-hidden="true"></i> ${escapeMarkup(item.status || 'En cola')}
+          </div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" style="width:${progress}%;"></div>
+          </div>
+          <div class="progress-extra">${escapeMarkup(item.speed || '')} ${item.eta ? `ETA ${escapeMarkup(item.eta)}` : ''}</div>
+        </div>
+        <div class="item-actions">
+          ${(!item.isCompleted && !item.isDownloading) ? `<button class="edit-btn" type="button" data-id="${itemId}" title="Editar metadatos" aria-label="Editar metadatos"><i class="fas fa-pencil-alt" aria-hidden="true"></i></button>` : ''}
+          ${item.isCompleted ? `<button class="folder-btn" type="button" data-id="${itemId}" title="Abrir carpeta" aria-label="Abrir carpeta"><i class="fas fa-folder-open" aria-hidden="true"></i></button>` : ''}
+          <button class="delete-btn danger" type="button" data-id="${itemId}" title="Quitar de la cola" aria-label="Quitar de la cola"><i class="fas fa-times-circle" aria-hidden="true"></i></button>
+        </div>
+      </div>
+    `;
+  }
+
   function render() {
-    if (!elements.queueList) {
-      console.warn('⚠️ No se puede renderizar: queueList no encontrado');
-      return;
-    }
+    if (!elements.queueList) return;
 
-    const { queueList } = elements;
     if (queue.length === 0) {
-      queueList.innerHTML = `
+      elements.queueList.innerHTML = `
         <div class="empty-state">
-          <i class="fas fa-cloud-download-alt"></i>
-          <p>No hay elementos</p>
-          <span>Haz clic en "Nuevo" para comenzar</span>
+          <i class="fas fa-cloud-download-alt" aria-hidden="true"></i>
+          <p>Tu cola está vacía</p>
+          <span>Pulsa «Nuevo» para añadir enlaces de YouTube o Bandcamp</span>
         </div>
       `;
-      updateProgress(0);
-      if (elements.queueCount) elements.queueCount.textContent = '0 elementos';
-      return;
+    } else {
+      elements.queueList.innerHTML = queue.map(renderItem).join('');
     }
 
-    let html = '';
-    queue.forEach(item => {
-      const statusColor = item.isCompleted ? 'var(--color-success)' :
-                          (item.isDownloading ? '#FF9800' : 'rgba(255,255,255,0.5)');
-      const progress = item.progress || 0;
-      const statusIcon = item.isCompleted ? 'fa-check-circle' :
-                         (item.isDownloading ? 'fa-spinner fa-spin' : 'fa-clock');
-      const chaptersCount = item.chapters?.filter(c => c.isSelected).length || 0;
-      const playlistCount = item.entries?.length || 0;
-      const thumbnailUrl = escapeMarkup(getThumbnailUrl(item.thumbnailUrl));
-      const itemId = escapeMarkup(item.id);
-      html += `
-        <div class="queue-item" data-id="${itemId}">
-          <div class="thumbnail" style="background-image: url(&quot;${thumbnailUrl}&quot;);">
-            ${item.isCompleted ? '<div class="completed-badge"><i class="fas fa-check"></i></div>' : ''}
-          </div>
-          <div class="item-info">
-            <div class="item-title">${escapeMarkup(item.title || 'Sin título')}</div>
-            <div class="item-artist"><i class="fas fa-user"></i> ${escapeMarkup(item.artist || 'Desconocido')}</div>
-            <div class="item-meta">
-              <span class="meta-tag duration"><i class="far fa-clock"></i> ${escapeMarkup(item.duration || '--:--')}</span>
-              <span class="meta-tag format"><i class="fas fa-music"></i> MP3 · 320 kbps</span>
-              ${item.isPlaylist && playlistCount ? `<span class="meta-tag chapters"><i class="fas fa-list"></i> ${playlistCount} pistas</span>` : ''}
-              ${chaptersCount > 0 ? `<span class="meta-tag chapters"><i class="fas fa-list"></i> ${chaptersCount} pistas</span>` : ''}
-            </div>
-          </div>
-          <div class="item-progress">
-            <div class="progress-status" style="color:${statusColor}">
-              <i class="fas ${statusIcon}"></i> ${escapeMarkup(item.status || 'En cola')}
-            </div>
-            <div class="progress-bar-bg">
-              <div class="progress-bar-fill" style="width:${Math.min(100, Math.max(0, Number(progress) || 0))}%;"></div>
-            </div>
-            <div class="progress-extra">${escapeMarkup(item.speed || '')} ${item.eta ? `ETA ${escapeMarkup(item.eta)}` : ''}</div>
-          </div>
-          <div class="item-actions">
-            ${!item.isCompleted && !item.isDownloading ? `<button class="edit-btn" data-id="${itemId}" title="Editar metadatos"><i class="fas fa-pencil-alt"></i></button>` : ''}
-            ${item.isCompleted ? `<button class="folder-btn" data-id="${itemId}" title="Abrir carpeta"><i class="fas fa-folder-open"></i></button>` : ''}
-            <button class="delete-btn danger" data-id="${itemId}" title="Eliminar"><i class="fas fa-times-circle"></i></button>
-          </div>
-        </div>
-      `;
-    });
-    queueList.innerHTML = html;
-
-    // Delegación de eventos para editar, abrir carpeta, eliminar
-    document.querySelectorAll('.edit-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.id;
-        const item = queue.find(q => q.id === id);
-        if (item) ModalManager.openEdit(item);
-      });
-    });
-    document.querySelectorAll('.folder-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.id;
-        const item = queue.find(q => q.id === id);
-        if (item && item.finalPath) {
-          // CORRECCIÓN: extraer la carpeta contenedora sin require('path')
-          // Dividir la ruta por separadores y eliminar el último segmento (nombre del archivo)
-          const separator = item.finalPath.includes('\\') ? '\\' : '/';
-          const parts = item.finalPath.split(separator);
-          // Eliminar el último elemento (el nombre del archivo)
-          parts.pop();
-          const folderPath = parts.join(separator);
-          // Si la ruta es solo el nombre sin separadores, usar el directorio actual
-          const finalFolder = folderPath || '.';
-          api.shell.openPath(finalFolder).catch(() => {
-            Toast.error('Error', 'No se pudo abrir la carpeta.');
-          });
-        } else {
-          Toast.warning('No disponible', 'El archivo no se ha completado o la ruta es inválida.');
-        }
-      });
-    });
-    document.querySelectorAll('.delete-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.id;
-        deleteItem(id);
-      });
-    });
-
-    if (elements.queueCount) {
-      const pending = queue.filter(item => !item.isCompleted).length;
-      elements.queueCount.textContent = `${pending} elementos`;
-    }
-
+    updateQueueCount();
     updateProgress();
   }
 
-  // ---------- PROGRESO ----------
+  // ============================================================
+  //  PROGRESO (parche incremental, sin re-render)
+  // ============================================================
+  function schedulePatch(id) {
+    pendingPatches.add(id);
+    if (patchScheduled) return;
+    patchScheduled = true;
+    requestAnimationFrame(() => {
+      patchScheduled = false;
+      const ids = [...pendingPatches];
+      pendingPatches.clear();
+      ids.forEach(patchItem);
+    });
+  }
+
+  function patchItem(id) {
+    const item = queue.find(entry => entry.id === id);
+    if (!item || !elements.queueList) return;
+
+    const root = elements.queueList.querySelector(`.queue-item[data-id="${id}"]`);
+    if (!root) {
+      // El DOM no refleja el estado (p. ej. item nuevo): render completo una vez
+      render();
+      return;
+    }
+
+    const fill = root.querySelector('.progress-bar-fill');
+    if (fill) fill.style.width = clampPercent(item.progress) + '%';
+
+    const status = root.querySelector('.progress-status');
+    if (status) {
+      status.style.color = statusColor(item);
+      status.innerHTML = `<i class="fas ${statusIcon(item)}" aria-hidden="true"></i> ${escapeMarkup(item.status || 'En cola')}`;
+    }
+
+    const extra = root.querySelector('.progress-extra');
+    if (extra) {
+      const extraText = [item.speed, item.eta ? `ETA ${item.eta}` : ''].filter(Boolean).join(' ');
+      if (extra.textContent !== extraText) extra.textContent = extraText;
+    }
+  }
+
   function updateProgress(forceValue) {
     const { totalProgressText, totalProgressBar } = elements;
     if (!totalProgressText || !totalProgressBar) return;
-    if (queue.length === 0) {
-      totalProgressText.textContent = '0%';
-      totalProgressBar.style.width = '0%';
-      return;
-    }
-    if (forceValue !== undefined) {
-      totalProgressText.textContent = Math.round(forceValue) + '%';
-      totalProgressBar.style.width = forceValue + '%';
-      return;
-    }
-    const total = queue.reduce((sum, item) => sum + (item.progress || 0), 0) / queue.length;
-    totalProgressText.textContent = Math.round(total) + '%';
-    totalProgressBar.style.width = total + '%';
+
+    const value = forceValue !== undefined
+      ? clampPercent(forceValue)
+      : (queue.length === 0
+        ? 0
+        : queue.reduce((sum, item) => sum + clampPercent(item.progress), 0) / queue.length);
+
+    totalProgressText.textContent = Math.round(value) + '%';
+    totalProgressBar.style.width = value + '%';
   }
 
   function updateItemProgress(id, progress, status) {
-    const item = queue.find(q => q.id === id);
-    if (item) {
-      item.progress = progress;
-      item.status = status;
-      render();
-    }
+    const item = queue.find(entry => entry.id === id);
+    if (!item) return;
+    item.progress = clampPercent(progress);
+    if (status) item.status = status;
+    schedulePatch(id);
+    updateProgress();
   }
 
-  // ---------- EXPOSICIÓN ----------
+  // ============================================================
+  //  EXPOSICIÓN
+  // ============================================================
   return {
     init,
     getQueue,

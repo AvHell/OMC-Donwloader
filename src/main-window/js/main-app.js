@@ -149,22 +149,26 @@ document.addEventListener('DOMContentLoaded', function() {
   // ============================================================
   // 4. FUNCIONES DE OVERLAY (exponer globalmente)
   // ============================================================
+  // El overlay vive en la capa --z-loading (1500), por encima de los modales
   window.showLoading = function(show, text = 'Cargando...', progress = 0) {
-    if (show) {
-      dom.loadingOverlay.classList.add('visible');
-      dom.loaderText.textContent = text;
-      dom.loaderProgressBar.style.width = Math.min(100, progress) + '%';
-      dom.loaderPercent.textContent = Math.round(progress) + '%';
-    } else {
+    if (!dom.loadingOverlay) return;
+    if (!show) {
       dom.loadingOverlay.classList.remove('visible');
+      dom.loadingOverlay.setAttribute('aria-busy', 'false');
+      return;
     }
+    dom.loadingOverlay.classList.add('visible');
+    dom.loadingOverlay.setAttribute('aria-busy', 'true');
+    if (dom.loaderText) dom.loaderText.textContent = text;
+    if (dom.loaderProgressBar) dom.loaderProgressBar.style.width = Math.min(100, Math.max(0, progress)) + '%';
+    if (dom.loaderPercent) dom.loaderPercent.textContent = Math.round(progress) + '%';
   };
 
   window.updateLoadingProgress = function(progress, text) {
     const clamped = Math.min(100, Math.max(0, progress));
-    dom.loaderProgressBar.style.width = clamped + '%';
-    dom.loaderPercent.textContent = Math.round(clamped) + '%';
-    if (text) dom.loaderText.textContent = text;
+    if (dom.loaderProgressBar) dom.loaderProgressBar.style.width = clamped + '%';
+    if (dom.loaderPercent) dom.loaderPercent.textContent = Math.round(clamped) + '%';
+    if (text && dom.loaderText) dom.loaderText.textContent = text;
   };
 
   // ============================================================
@@ -373,9 +377,8 @@ document.addEventListener('DOMContentLoaded', function() {
           QueueManager.render();
           try {
             const result = await api.ytdlp.download(item, folder, (progress, status) => {
-              item.progress = progress;
-              item.status = status;
-              QueueManager.render();
+              // Parche incremental: no re-renderiza la cola completa en cada tick
+              QueueManager.updateItemProgress(item.id, progress, status);
               if (typeof window.updateLoadingProgress === 'function') {
                 window.updateLoadingProgress(progress, `Descargando: ${item.title}`);
               }

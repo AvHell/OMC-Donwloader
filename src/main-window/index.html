@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
   <title>OMC Downloader</title>
 
-  <!-- Fuente Poppins -->
+  <!-- Tipografías (una sola petición, sin @import bloqueante en el CSS) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
   <!-- Font Awesome 6 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
   <!-- SweetAlert2 -->
@@ -26,20 +27,20 @@
 </head>
 <body>
 
-  <!-- Fondo animado -->
-  <div class="bg-waves"></div>
+  <!-- Fondo decorativo (gradiente verde sobre grafito) -->
+  <div class="bg-waves" aria-hidden="true"></div>
 
-  <!-- OVERLAY DE CARGA GLOBAL -->
-  <div id="loading-overlay">
+  <!-- OVERLAY DE CARGA GLOBAL (por encima de los modales) -->
+  <div id="loading-overlay" role="status" aria-live="polite" aria-label="Procesando">
     <div class="loader-container">
-      <div class="loader-spinner">
+      <div class="loader-spinner" aria-hidden="true">
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
         <div class="dot"></div>
       </div>
-      <p class="loader-text" id="loader-text">Cargando...</p>
+      <p class="loader-text" id="loader-text">Procesando…</p>
       <div class="loader-progress">
         <div class="loader-progress-bar" id="loader-progress-bar" style="width:0%;"></div>
       </div>
@@ -51,33 +52,33 @@
   <div class="app-wrapper">
 
     <!-- BARRA LATERAL IZQUIERDA -->
-    <nav class="sidebar">
+    <nav class="sidebar" aria-label="Acciones principales">
       <div class="sidebar-logo">
-        <i class="fas fa-cloud-download-alt"></i>
+        <i class="fas fa-cloud-download-alt" aria-hidden="true"></i>
         <span>OMC</span>
       </div>
       <ul class="sidebar-menu">
         <li>
-          <button id="btn-new-link" class="sidebar-btn" title="Nuevo enlace">
-            <i class="fas fa-plus"></i>
+          <button id="btn-new-link" class="sidebar-btn" type="button" title="Añadir enlaces a la cola">
+            <i class="fas fa-plus" aria-hidden="true"></i>
             <span>Nuevo</span>
           </button>
         </li>
         <li>
-          <button id="btn-start" class="sidebar-btn" title="Iniciar descargas" disabled>
-            <i class="fas fa-play"></i>
+          <button id="btn-start" class="sidebar-btn" type="button" title="Iniciar la descarga de la cola" disabled>
+            <i class="fas fa-play" aria-hidden="true"></i>
             <span>Descargar</span>
           </button>
         </li>
         <li>
-          <button id="btn-update-ytdlp" class="sidebar-btn" title="Actualizar yt-dlp">
+          <button id="btn-update-ytdlp" class="sidebar-btn" type="button" title="Buscar actualizaciones del motor yt-dlp">
             <svg class="updater-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2"/></svg>
             <span>Actualizar</span>
           </button>
         </li>
         <li>
-          <button id="btn-toggle-console" class="sidebar-btn" title="Consola de logs">
-            <i class="fas fa-terminal"></i>
+          <button id="btn-toggle-console" class="sidebar-btn" type="button" title="Mostrar u ocultar el registro de actividad">
+            <i class="fas fa-terminal" aria-hidden="true"></i>
             <span>Consola</span>
           </button>
         </li>
@@ -87,16 +88,18 @@
     <!-- CONTENIDO PRINCIPAL -->
     <div class="main-content">
 
-      <!-- HEADER (con botón de limpiar en lugar del badge) -->
       <header class="app-header">
         <div class="header-content">
           <div class="logo">
-            <i class="fas fa-cloud-download-alt"></i>
-            <span>OMC Downloader</span>
+            <i class="fas fa-cloud-download-alt" aria-hidden="true"></i>
+            <span>
+              OMC Downloader
+              <small class="header-subtitle">Gestor de descargas de audio · YouTube y Bandcamp</small>
+            </span>
           </div>
           <div class="header-actions">
-            <button id="btn-clear-queue" class="btn btn-secondary" disabled style="padding:6px 16px; font-size:var(--font-size-body); border-radius:8px; gap:6px;">
-              <i class="fas fa-trash-alt"></i> Limpiar cola
+            <button id="btn-clear-queue" class="btn btn-secondary btn-sm" type="button" disabled title="Vaciar la cola de descargas">
+              <i class="fas fa-trash-alt" aria-hidden="true"></i> Limpiar cola
             </button>
           </div>
         </div>
@@ -104,9 +107,9 @@
 
       <!-- CUERPO PRINCIPAL (cola) -->
       <main class="main-card">
-        <section class="logs-section">
+        <section class="logs-section" aria-label="Cola de descargas">
           <div class="logs-header">
-            <span><i class="fas fa-list"></i> Cola de descargas</span>
+            <span><i class="fas fa-list" aria-hidden="true"></i> Cola de descargas</span>
             <span id="queue-count">0 elementos</span>
           </div>
           <div id="queue-list" class="log-area"></div>
@@ -117,8 +120,8 @@
       <footer class="app-footer">
         <div class="footer-left">
           <div class="updater-section">
-            <span id="app-update-status" class="app-update-status">Actualización de app sin comprobar</span>
-            <button id="btn-update-app" class="btn btn-secondary" type="button">
+            <span id="app-update-status" class="app-update-status">Actualización de la aplicación sin comprobar</span>
+            <button id="btn-update-app" class="btn btn-secondary btn-sm" type="button" title="Buscar una nueva versión de OMC Downloader">
               <svg class="updater-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 17v3h16v-3"/></svg> Buscar actualización
             </button>
           </div>
@@ -138,24 +141,24 @@
         <span id="console-session-id" class="console-session-id">En espera</span>
         <span id="console-log-count" class="console-log-count">0 eventos</span>
       </div>
-      <button id="btn-close-console" class="btn-icon" title="Cerrar consola">
-        <i class="fas fa-times"></i>
+      <button id="btn-close-console" class="btn-icon" type="button" title="Cerrar consola">
+        <i class="fas fa-times" aria-hidden="true"></i>
       </button>
     </div>
-    <div id="console-output" class="console-output"></div>
+    <div id="console-output" class="console-output" role="log" aria-live="polite"></div>
     <div class="console-actions">
-      <button id="btn-clear-console" class="btn btn-secondary">Limpiar</button>
+      <button id="btn-clear-console" class="btn btn-secondary btn-sm" type="button">Limpiar registro</button>
     </div>
   </div>
 
   <!-- MODAL GLOBAL (para agregar/editar) -->
   <div id="modal-overlay">
-    <div id="modal-content"></div>
+    <div id="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
   </div>
 
   <!-- MODAL DE CAPÍTULOS (editor) -->
   <div id="chapter-modal-overlay">
-    <div id="chapter-modal-content"></div>
+    <div id="chapter-modal-content" role="dialog" aria-modal="true"></div>
   </div>
 
 </body>

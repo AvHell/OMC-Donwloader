@@ -1,67 +1,53 @@
 /**
  * main-modal.js
- * GESTIÓN DE MODALES: Agregar (bulk), editar metadatos, capítulos.
- * 
- * FUNCIONALIDADES:
- * - Modal de agregar con previsualización bajo demanda
- * - Interfaz moderna con botones con iconos y tooltips
- * - Selección automática de la mejor calidad disponible y separación de pistas
- * - Soporte para múltiples enlaces (acumula y no sobrescribe)
- * - Lista de previsualizaciones con scroll y checkboxes
- * - Capítulos manuales en campo colapsable
- * - Modal de edición optimizado con colaborador global
- * - Botón X en lugar de Cancelar en ambos modales
- * - Logs enviados a la consola en vivo
- * - Miniaturas y metadatos individuales para pistas de playlists
- * - Portada personalizada para reemplazar imágenes incorrectas
- * - Overlay de carga durante la previsualización (fetch de metadatos)
- * - Playlists se añaden como un solo bloque
- * - Edición de playlists: tabla con Nº y Título (sin colaborador por pista)
- * 
- * MODIFICACIONES RECIENTES:
- * - Los enlaces YA NO se procesan automáticamente al pegar
- * - Cada enlace tiene un botón "Procesar" individual
- * - El checkbox está deshabilitado hasta que se procese el enlace
- * - Validación estricta de capítulos manuales: si hay error, NO deja avanzar
- * - Se valida que "Separar en pistas" tenga capítulos manuales O automáticos
- * - Función validateManualChapters() para validación exhaustiva
- * - CORREGIDO: conversión de duración con parseTime (no parseFloat)
- * - CORREGIDO: regex de capítulos acepta " - ", "-", "–", "—" como separadores
- * - CORREGIDO: logs detallados con console.log/warn/error para depurar
- * - CORREGIDO: errores mostrados con SweetAlert2 (más visibles)
+ * GESTIÓN DE MODALES: Agregar (bulk), editar metadatos y capítulos.
+ *
+ * DISEÑO (rendimiento y claridad)
+ * - El modal de "Añadir" se construye UNA sola vez por apertura. Los cambios de
+ *   estado sólo repintan la lista de previsualizaciones (#preview-list), por lo
+ *   que el textarea nunca pierde el foco ni se reinstalan listeners por tecla.
+ * - Todos los eventos se resuelven por delegación sobre #modal-content, ligada
+ *   una única vez en init(); no se acumulan handlers en cada render.
+ * - Procesar un enlace individual no bloquea la interfaz con el overlay global:
+ *   la propia tarjeta muestra su estado de carga.
+ * - "Separar en pistas" es un grupo de radio buttons nativo (accesible), no un
+ *   submenú desplegable: menos clics y estado siempre visible.
+ *
+ * FUNCIONALIDADES CONSERVADAS
+ * - Previsualización bajo demanda con botón "Procesar" por enlace
+ * - Playlists se añaden como un solo bloque (con sus pistas)
+ * - Capítulos manuales colapsables con validación estricta
+ * - Editor de capítulos para dividir manualmente
+ * - Portada personalizada
+ * - Modal de edición con tabla de capítulos / pistas
  */
 
-// Función global para manejar error de carga de imagen
-window.fixThumbnailError = function(img) {
-    if (!img) return;
-    const isPlaylist = img.dataset.isPlaylist === 'true';
-    let fallback;
-    if (isPlaylist) {
-        fallback = './playlist.png';
-    } else {
-        fallback = OMC?.utils?.DEFAULT_THUMBNAIL || 
-            'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="120" height="68" viewBox="0 0 120 68"%3E%3Crect width="120" height="68" fill="%23222"%3E%3C/rect%3E%3Ctext x="50%25" y="50%25" font-family="Arial" font-size="14" fill="%23666" text-anchor="middle" dy=".3em"%3ENo image%3C/text%3E%3C/svg%3E';
-    }
-    img.src = fallback;
-    img.onerror = null;
+// ============================================================
+//  HELPERS GLOBALES
+// ============================================================
+function omcDefaultThumbnail() {
+  return (window.OMC && OMC.utils && OMC.utils.DEFAULT_THUMBNAIL) ||
+    'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="120" height="68" viewBox="0 0 120 68"%3E%3Crect width="120" height="68" fill="%23131d18"/%3E%3Ctext x="50%25" y="50%25" font-family="Arial" font-size="14" fill="%23555" text-anchor="middle" dy=".3em"%3ESin imagen%3C/text%3E%3C/svg%3E';
+}
+
+// Fallback de imágenes (reutilizable desde cualquier vista)
+window.fixThumbnailError = function (img) {
+  if (!img) return;
+  const isPlaylist = img.dataset && img.dataset.isPlaylist === 'true';
+  img.src = isPlaylist ? './playlist.png' : omcDefaultThumbnail();
+  img.onerror = null;
 };
 
 // ============================================================
 //  HELPER: Mostrar error con SweetAlert2 + Toast + Log
 // ============================================================
-window.showChapterError = function(title, message, details = '') {
-  // Log en consola
+window.showChapterError = function (title, message, details = '') {
   console.error(`❌ ${title}: ${message}`, details ? `\nDetalles: ${details}` : '');
-  if (typeof window.sendLog === 'function') {
-    window.sendLog('error', `❌ ${title}: ${message}${details ? ' | ' + details : ''}`);
-  }
-  
-  // Toast rápido
+
   if (typeof Toast !== 'undefined') {
     Toast.error(title, message);
   }
-  
-  // SweetAlert2 con detalles
+
   if (typeof Swal !== 'undefined') {
     Swal.fire({
       icon: 'error',
@@ -70,38 +56,32 @@ window.showChapterError = function(title, message, details = '') {
         <div style="text-align:left; font-size:14px; line-height:1.6;">
           <p style="margin:0 0 10px 0;">${message}</p>
           ${details ? `
-            <div style="background:rgba(0,0,0,0.2); border-radius:8px; padding:10px; margin-top:10px; font-family:monospace; font-size:12px; white-space:pre-wrap; max-height:200px; overflow-y:auto; border:1px solid rgba(255,90,90,0.3);">
+            <div style="background:rgba(0,0,0,0.25); border-radius:8px; padding:10px; margin-top:10px; font-family:'Fira Code',monospace; font-size:12px; white-space:pre-wrap; max-height:200px; overflow-y:auto; border:1px solid rgba(255,91,91,0.3);">
 ${details}
             </div>
           ` : ''}
-          <p style="margin:12px 0 0 0; font-size:12px; color:rgba(255,255,255,0.6);">
+          <p style="margin:12px 0 0 0; font-size:12px; color:rgba(227,234,230,0.6);">
             <strong>Formato correcto:</strong><br>
-            <code style="background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px;">MM:SS Título</code><br>
-            <code style="background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px;">HH:MM:SS Título</code><br>
+            <code style="background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px;">MM:SS Título</code><br>
+            <code style="background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px;">HH:MM:SS Título</code><br>
             Ejemplo:<br>
-            <code style="background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px;">00:00 Intro</code><br>
-            <code style="background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px;">13:43 Everytime We Say Goodbye</code><br>
-            <code style="background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px;">01:13:43 But Not For Me</code>
+            <code style="background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px;">00:00 Intro</code><br>
+            <code style="background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px;">13:43 Everytime We Say Goodbye</code><br>
+            <code style="background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px;">01:13:43 But Not For Me</code>
           </p>
         </div>
       `,
-      background: '#1a1a1a',
-      color: '#fff',
-      confirmButtonColor: '#00FF7B',
+      background: 'var(--color-background)',
+      color: 'var(--color-text)',
+      confirmButtonColor: 'var(--color-accent)',
       confirmButtonText: 'Entendido',
       width: 500,
     });
   }
 };
 
-// ============================================================
-//  HELPER: Mostrar advertencia
-// ============================================================
-window.showChapterWarning = function(title, message) {
+window.showChapterWarning = function (title, message) {
   console.warn(`⚠️ ${title}: ${message}`);
-  if (typeof window.sendLog === 'function') {
-    window.sendLog('warning', `⚠️ ${title}: ${message}`);
-  }
   if (typeof Toast !== 'undefined') {
     Toast.warning(title, message);
   }
@@ -135,7 +115,8 @@ function getUrlSupportMessage(value) {
       return 'El procesamiento de Spotify está desactivado; el audio no se descarga directamente desde Spotify.';
     }
     if (
-      host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' ||
+      host === 'youtube.com' || host.endsWith('.youtube.com') ||
+      host === 'youtu.be' || host === 'm.youtube.com' ||
       host === 'bandcamp.com' || host.endsWith('.bandcamp.com')
     ) return '';
     return 'Enlace no compatible. Usa YouTube o Bandcamp.';
@@ -144,31 +125,23 @@ function getUrlSupportMessage(value) {
   }
 }
 
+function basename(filePath) {
+  return String(filePath || '').split(/[\\/]/).pop() || '';
+}
+
 const ModalManager = (() => {
   let api = null;
   let elements = {};
-  let currentItem = {}; 
+  let currentItem = createEmptyItem();
   let itemToEdit = null;
   let manualChaptersText = '';
   let previewItems = [];
-  let debounceTimer = null;
+  let urlDebounce = null;
+  let eventsBound = false;
   let isFetching = false;
 
-  // ============================================================
-  //  INICIALIZACIÓN
-  // ============================================================
-  function init(apiRef, domElements) {
-    api = apiRef;
-    elements = domElements;
-    elements.btnNewLink.addEventListener('click', () => openAdd());
-    console.log('✅ ModalManager inicializado');
-  }
-
-  // ============================================================
-  //  ABRIR MODAL DE AGREGAR
-  // ============================================================
-  function openAdd() {
-    currentItem = {
+  function createEmptyItem() {
+    return {
       url: '',
       title: '',
       artist: '',
@@ -184,433 +157,458 @@ const ModalManager = (() => {
       splitChapters: false,
       customCoverPath: '',
       isPlaylist: false,
+      entries: [],
     };
+  }
+
+  // ============================================================
+  //  INICIALIZACIÓN
+  // ============================================================
+  function init(apiRef, domElements) {
+    api = apiRef;
+    elements = domElements;
+    bindDelegatedEvents();
+    console.log('✅ ModalManager inicializado');
+  }
+
+  // ============================================================
+  //  EVENTOS DELEGADOS (una sola vez por sesión)
+  // ============================================================
+  function bindDelegatedEvents() {
+    if (eventsBound || !elements.modalContent) return;
+    eventsBound = true;
+
+    const content = elements.modalContent;
+    content.addEventListener('click', onModalClick);
+    content.addEventListener('change', onModalChange);
+    content.addEventListener('input', onModalInput);
+    // `error` no burbujea: se captura en fase de captura para todas las imágenes
+    content.addEventListener('error', onModalImageError, true);
+
+    if (elements.modalOverlay) {
+      elements.modalOverlay.addEventListener('click', (event) => {
+        if (event.target === elements.modalOverlay) closeModals();
+      });
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && elements.modalOverlay &&
+          elements.modalOverlay.classList.contains('active')) {
+        closeModals();
+      }
+    });
+  }
+
+  function onModalClick(event) {
+    const target = event.target.closest('button');
+    if (!target || !elements.modalContent.contains(target)) return;
+
+    switch (target.id) {
+      case 'modal-close-x':
+      case 'modal-cancel':
+        closeModals();
+        return;
+      case 'modal-add':
+        addFromModal();
+        return;
+      case 'modal-save':
+        saveEdit();
+        return;
+      case 'btn-add-cover':
+        pickAddCover();
+        return;
+      case 'btn-manual-split':
+        openManualEditor();
+        return;
+      case 'btn-cover':
+        selectCoverFile();
+        return;
+      default:
+        break;
+    }
+
+    if (target.classList.contains('process-btn')) {
+      const index = parseInt(target.dataset.index, 10);
+      if (!Number.isNaN(index)) processPreview(index);
+      return;
+    }
+    if (target.classList.contains('retry-btn')) {
+      const index = parseInt(target.dataset.index, 10);
+      if (!Number.isNaN(index)) retryPreview(index);
+      return;
+    }
+    if (target.classList.contains('delete-chapter')) {
+      const row = target.closest('.chapter-row');
+      if (row) {
+        row.remove();
+        renumberChapterRows();
+      }
+    }
+  }
+
+  function onModalChange(event) {
+    const target = event.target;
+
+    if (target.classList && target.classList.contains('preview-checkbox')) {
+      const index = parseInt(target.dataset.index, 10);
+      if (!Number.isNaN(index) && previewItems[index]) {
+        previewItems[index].selected = target.checked;
+        updateFooterInfo();
+        console.log(`📋 Enlace ${index + 1} ${target.checked ? 'incluido' : 'excluido'}`);
+      }
+      return;
+    }
+
+    if (target.name === 'split-mode') {
+      currentItem.splitChapters = target.value === 'split';
+      updateFooterInfo();
+      console.log(`✂️ Formato de salida: ${currentItem.splitChapters ? 'Separar en pistas' : 'Pista única'}`);
+    }
+  }
+
+  function onModalInput(event) {
+    const target = event.target;
+
+    if (target.id === 'manual-chapters') {
+      manualChaptersText = target.value;
+      return;
+    }
+
+    if (target.id === 'add-url') {
+      clearTimeout(urlDebounce);
+      const value = target.value;
+      urlDebounce = setTimeout(() => syncUrlsFromText(value), 400);
+    }
+  }
+
+  function onModalImageError(event) {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.dataset.fallbackApplied === 'true') return;
+    img.dataset.fallbackApplied = 'true';
+    window.fixThumbnailError(img);
+  }
+
+  // ============================================================
+  //  ABRIR MODAL DE AGREGAR
+  // ============================================================
+  function openAdd() {
+    currentItem = createEmptyItem();
     manualChaptersText = '';
     previewItems = [];
+    itemToEdit = null;
     showModal('add');
     console.log('📂 Modal de agregar abierto');
   }
 
+  function showModal(type) {
+    if (!elements.modalOverlay || !elements.modalContent) return;
+    elements.modalOverlay.classList.add('active');
+    elements.modalOverlay.setAttribute('aria-hidden', 'false');
+    if (type === 'add') buildAddShell();
+    else renderEditModal();
+  }
+
   // ============================================================
-  //  RENDERIZAR MODAL DE AGREGAR (MODERNIZADO)
+  //  ESTRUCTURA DEL MODAL DE AGREGAR (se construye una sola vez)
   // ============================================================
-  function renderAddModal() {
-    const defaultThumb = OMC?.utils?.DEFAULT_THUMBNAIL || 
-        'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="120" height="68" viewBox="0 0 120 68"%3E%3Crect width="120" height="68" fill="%23222"%3E%3C/rect%3E%3Ctext x="50%25" y="50%25" font-family="Arial" font-size="14" fill="%23666" text-anchor="middle" dy=".3em"%3ENo image%3C/text%3E%3C/svg%3E';
+  function buildAddShell() {
+    const splitChecked = currentItem.splitChapters;
 
-    // ===== GENERAR HTML DE PREVISUALIZACIONES =====
-    let previewsHtml = '';
-    if (previewItems.length > 0) {
-      previewsHtml = `
-        <div style="display:flex; flex-direction:column; gap:8px; max-height:300px; overflow-y:auto; padding-right:4px;">
-          ${previewItems.map((item, index) => {
-            const data = item.data;
-            const error = item.error;
-            const selected = item.selected !== false;
-            const loading = item.loading;
-            const processed = item.processed || false;
-            
-            let thumb = defaultThumb;
-            let isPlaylist = false;
-            if (data) {
-              isPlaylist = data.isPlaylist || false;
-              if (typeof data.thumbnailUrl === 'string' && data.thumbnailUrl) {
-                if (data.thumbnailUrl.includes('default.jpg') || data.thumbnailUrl.includes('hqdefault.jpg')) {
-                  thumb = defaultThumb;
-                } else {
-                  thumb = safeThumbnailUrl(data.thumbnailUrl, defaultThumb);
-                }
-              }
-            }
-            
-            const title = data?.title || (loading ? 'Cargando...' : (processed ? 'Error al cargar' : 'Sin procesar'));
-            const artist = data?.artist || '';
-            const duration = data?.duration || '--:--';
-            const playlistTracks = isPlaylist && Array.isArray(data?.entries)
-              ? data.entries.slice(0, 6).map((entry, trackIndex) => `
-                <div style="display:flex; align-items:center; gap:8px; padding:5px 0; border-top:1px solid rgba(255,255,255,0.05);">
-                  <img class="playlist-track-thumbnail" src="${escapeMarkup(safeThumbnailUrl(entry.thumbnail, thumb))}" alt="" style="width:32px; height:32px; object-fit:cover; border-radius:4px;">
-                  <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${trackIndex + 1}. ${escapeMarkup(entry.title || 'Pista sin título')}</span>
-                  <span style="color:rgba(255,255,255,0.5); white-space:nowrap;">${escapeMarkup(entry.artist || '')}</span>
-                </div>
-              `).join('')
-              : '';
-            
-            const processBtn = (!processed && !loading && !error) 
-              ? `<button class="btn btn-secondary process-btn" data-index="${index}" style="padding:6px 14px; font-size:12px; border-radius:6px; transition: all 0.2s; white-space:nowrap; cursor:pointer;"><i class="fas fa-play"></i> Procesar</button>`
-              : '';
-            
-            const retryBtn = error 
-              ? `<button class="btn btn-secondary retry-btn" data-index="${index}" style="padding:6px 14px; font-size:12px; border-radius:6px; transition: all 0.2s; white-space:nowrap; cursor:pointer;"><i class="fas fa-redo"></i> Reintentar</button>`
-              : '';
-            
-            return `
-              <div class="preview-item" style="display:flex; align-items:center; gap:12px; background:rgba(255,255,255,0.03); border-radius:8px; padding:8px 12px; border:1px solid ${error ? 'var(--color-error)' : 'rgba(255,255,255,0.06)'}; transition: all 0.2s;">
-                <input type="checkbox" ${selected ? 'checked' : ''} data-index="${index}" class="preview-checkbox" style="width:18px; height:18px; cursor:pointer; flex-shrink:0; accent-color: var(--color-accent);" ${!processed ? 'disabled' : ''}>
-                <div style="flex-shrink:0; width:48px; height:48px; border-radius:6px; overflow:hidden; background:#000;">
-                  <img src="${escapeMarkup(safeThumbnailUrl(thumb, defaultThumb))}" alt="Thumbnail" style="width:100%; height:100%; object-fit:cover;" data-index="${index}" data-is-playlist="${isPlaylist}" class="thumbnail-img">
-                </div>
-                <div style="flex:1; min-width:0;">
-                  <div style="font-weight:500; font-size:var(--font-size-body); color:var(--color-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                    ${escapeMarkup(title)}
-                    ${loading ? '<span style="color:var(--color-info); font-size:var(--font-size-caption); margin-left:8px;"><i class="fas fa-spinner fa-spin"></i></span>' : ''}
-                  </div>
-                  <div style="font-size:var(--font-size-caption); color:rgba(255,255,255,0.6); display:flex; gap:12px; flex-wrap:wrap;">
-                    <span><i class="fas fa-user"></i> ${escapeMarkup(artist || 'Desconocido')}</span>
-                    <span><i class="far fa-clock"></i> ${escapeMarkup(duration)}</span>
-                    ${error ? `<span style="color:var(--color-error);"><i class="fas fa-exclamation-triangle"></i> ${escapeMarkup(error)}</span>` : ''}
-                    ${isPlaylist ? `<span style="color:var(--color-accent);"><i class="fas fa-list"></i> Playlist (${data?.entries?.length || '?'})</span>` : ''}
-                    ${data?.chapters && data.chapters.length > 0 && !isPlaylist ? `<span style="color:var(--color-accent);"><i class="fas fa-scissors"></i> ${data.chapters.length} pistas</span>` : ''}
-                  </div>
-                  ${playlistTracks ? `<div style="margin-top:8px; max-height:190px; overflow:auto;">${playlistTracks}${data.entries.length > 6 ? `<div style="padding-top:6px; color:rgba(255,255,255,0.5);">y ${data.entries.length - 6} pistas más</div>` : ''}</div>` : ''}
-                </div>
-                <div style="display:flex; gap:6px; flex-shrink:0;">
-                  ${processBtn}
-                  ${retryBtn}
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-    } else {
-      previewsHtml = `
-        <div style="text-align:center; color:rgba(255,255,255,0.3); padding:20px;">
-          <i class="fas fa-link" style="font-size:32px; opacity:0.3; display:block; margin-bottom:8px;"></i>
-          <p style="font-size:var(--font-size-body);">Pega enlaces de YouTube o Bandcamp para previsualizar</p>
-        </div>
-      `;
-    }
-
-    // ===== PANEL DE CONTROLES MODERNIZADO =====
-    const controlsHtml = `
-      <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:16px; padding:10px 16px; background:rgba(255,255,255,0.03); border-radius:10px; border:1px solid rgba(255,255,255,0.06); position:relative;">
-        
-        <!-- Botón: Separar en pistas -->
-        <div style="position:relative;">
-          <button id="btn-split" class="btn btn-secondary" style="padding:8px 16px; font-size:var(--font-size-body); gap:8px; border-radius:8px; transition: all 0.2s; ${currentItem.splitChapters ? 'border-color: var(--color-accent);' : ''}" title="Separar en pistas">
-            <i class="fas fa-scissors" style="${currentItem.splitChapters ? 'color: var(--color-accent);' : ''}"></i> <span id="split-label">${currentItem.splitChapters ? 'Separar' : 'No separar'}</span>
-            <i class="fas fa-chevron-down" style="font-size:12px; margin-left:4px;"></i>
-          </button>
-          <div id="split-submenu" style="display:none; position:absolute; top:calc(100% + 6px); left:0; background:var(--color-background); border-radius:10px; padding:6px 0; min-width:180px; box-shadow:0 12px 40px rgba(0,0,0,0.6); border:1px solid rgba(255,255,255,0.08); z-index:100; backdrop-filter:blur(12px);">
-            <button class="split-option" data-split="true" style="display:flex; align-items:center; gap:10px; padding:8px 16px; width:100%; background:transparent; border:none; color:var(--color-text); cursor:pointer; font-family:var(--font-family); font-size:var(--font-size-body); transition: background 0.2s;">
-              <i class="fas fa-check-circle" style="color:var(--color-accent);"></i> Separar en pistas
-              <span id="split-check-true" style="margin-left:auto; color:var(--color-accent); ${currentItem.splitChapters ? '' : 'display:none;'}">✓</span>
-            </button>
-            <button class="split-option" data-split="false" style="display:flex; align-items:center; gap:10px; padding:8px 16px; width:100%; background:transparent; border:none; color:var(--color-text); cursor:pointer; font-family:var(--font-family); font-size:var(--font-size-body); transition: background 0.2s;">
-              <i class="fas fa-times-circle" style="color:rgba(255,255,255,0.4);"></i> No separar
-              <span id="split-check-false" style="margin-left:auto; color:var(--color-accent); ${currentItem.splitChapters ? 'display:none;' : ''}">✓</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Botón: Dividir manual -->
-        <button id="btn-manual-split" class="btn btn-secondary" style="padding:8px 16px; font-size:var(--font-size-body); gap:8px; border-radius:8px; transition: all 0.2s;" title="Abrir editor para dividir manualmente">
-          <i class="fas fa-pencil-alt"></i> Dividir manual
-        </button>
-
-        <button id="btn-add-cover" class="btn btn-secondary" style="padding:8px 16px; font-size:var(--font-size-body); gap:8px; border-radius:8px;">
-          <i class="fas fa-image"></i> <span id="add-cover-label">${currentItem.customCoverPath ? 'Portada seleccionada' : 'Subir portada'}</span>
-        </button>
-
-        <div style="flex:1;"></div>
-
-        <!-- Botón: Añadir todo (principal) -->
-        <button id="modal-add" class="btn btn-success" style="padding:8px 24px; font-size:var(--font-size-body); border-radius:8px; gap:8px; transition: all 0.2s;">
-          <i class="fas fa-plus"></i> AÑADIR TODO
-        </button>
-      </div>
-    `;
-
-    // ===== CAMPO DE CAPÍTULOS MANUALES (COLAPSABLE) =====
-    const manualChaptersHtml = `
-      <details style="margin-top:12px;" ${manualChaptersText ? 'open' : ''}>
-        <summary style="color:rgba(255,255,255,0.6); cursor:pointer; font-size:var(--font-size-body); user-select:none; transition: color 0.2s;">
-          <i class="fas fa-pencil-alt"></i> Capítulos manuales (opcional)
-          ${manualChaptersText ? '<span style="color:var(--color-accent); font-size:var(--font-size-caption);"> (cargados)</span>' : ''}
-        </summary>
-        <textarea id="manual-chapters" rows="4" placeholder="00:00 Intro&#10;03:26 Parte 1&#10;06:38 Parte 2&#10;01:13:43 Parte 3" style="width:100%; margin-top:8px; padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body); resize:vertical; outline:none; transition: border 0.2s;">${escapeMarkup(manualChaptersText)}</textarea>
-        <div style="font-size:var(--font-size-caption); color:rgba(255,255,255,0.4); margin-top:4px;">
-          Formato aceptado: <strong>MM:SS Título</strong> o <strong>HH:MM:SS Título</strong>. Separador opcional: <code>-</code>, <code>–</code>, <code>—</code>.<br>
-          Ejemplo: <code>13:43 - Everytime We Say Goodbye</code> → 13 min 43 seg. <code>01:13:43 Título</code> → 1h 13min 43seg.
-        </div>
-      </details>
-    `;
-
-    // ===== HTML COMPLETO DEL MODAL =====
-    const html = `
+    elements.modalContent.innerHTML = `
       <div class="modal-header">
-        <div>
-          <h2><i class="fas fa-plus-circle" style="color: var(--color-accent);"></i> Nueva descarga</h2>
-          <p style="font-size:var(--font-size-body);">Pega enlaces de YouTube o Bandcamp (uno por línea). Spotify no está habilitado.</p>
+        <div class="modal-title-group">
+          <span class="modal-eyebrow"><i class="fas fa-plus-circle"></i> Nueva descarga</span>
+          <h2 id="modal-title">Añadir contenido a la cola</h2>
+          <p>Pega los enlaces de YouTube o Bandcamp. Procesa cada tarjeta para revisar sus metadatos antes de confirmar el alta.</p>
         </div>
-        <button id="modal-close-x" class="btn-icon" style="background:transparent; border:none; color:#FF5A5A; font-size:24px; cursor:pointer; padding:4px 10px; transition:color 0.2s;">
+        <button id="modal-close-x" class="modal-close" type="button" title="Cerrar" aria-label="Cerrar">
           <i class="fas fa-times"></i>
         </button>
       </div>
-      <div class="modal-divider"></div>
 
-      <!-- CONTROLES MODERNIZADOS -->
-      ${controlsHtml}
+      <div class="modal-body">
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">1</span> Enlaces de origen</h3>
+            <span class="modal-hint">YouTube · Bandcamp</span>
+          </div>
+          <textarea id="add-url" class="input input-textarea" rows="3" spellcheck="false"
+            placeholder="https://www.youtube.com/watch?v=...&#10;https://artista.bandcamp.com/album/..."></textarea>
+          <p class="field-hint">Un enlace por línea. Se admiten vídeos, playlists y álbumes; Spotify no está habilitado.</p>
+        </section>
 
-      <!-- TEXTAREA DE URLS -->
-      <div style="margin-bottom:16px;">
-        <textarea id="add-url" rows="3" placeholder="https://www.youtube.com/...&#10;https://artist.bandcamp.com/album/..." style="width:100%; padding:14px 18px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:10px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body); resize:vertical; outline:none; transition: border 0.2s;">${escapeMarkup(currentItem.url || '')}</textarea>
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">2</span> Previsualización</h3>
+            <span class="modal-hint" id="preview-count">Sin elementos</span>
+          </div>
+          <div class="preview-list" id="preview-list"></div>
+        </section>
+
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">3</span> Formato de salida</h3>
+          </div>
+          <div class="modal-toolbar">
+            <div class="radio-group" role="radiogroup" aria-label="Formato de salida">
+              <label class="radio-option">
+                <input type="radio" name="split-mode" value="single" ${splitChecked ? '' : 'checked'}>
+                <span class="radio-option-body">
+                  <span class="radio-option-title"><i class="fas fa-file-audio"></i> Pista única</span>
+                  <span class="radio-option-desc">Un solo MP3 con el audio completo del vídeo o del álbum.</span>
+                </span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="split-mode" value="split" ${splitChecked ? 'checked' : ''}>
+                <span class="radio-option-body">
+                  <span class="radio-option-title"><i class="fas fa-scissors"></i> Separar en pistas</span>
+                  <span class="radio-option-desc">Divide el audio con los capítulos del vídeo o con los que escribas abajo.</span>
+                </span>
+              </label>
+            </div>
+            <div class="modal-toolbar-actions">
+              <button id="btn-manual-split" class="btn btn-secondary" type="button" title="Abrir el editor visual de capítulos">
+                <i class="fas fa-pencil-alt"></i> Editor de capítulos
+              </button>
+              <button id="btn-add-cover" class="btn btn-secondary" type="button" title="Elegir una portada personalizada">
+                <i class="fas fa-image"></i>
+                <span id="add-cover-label">${currentItem.customCoverPath ? escapeMarkup(basename(currentItem.customCoverPath)) : 'Portada'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <details class="modal-details" id="manual-chapters-details" ${manualChaptersText ? 'open' : ''}>
+          <summary><i class="fas fa-keyboard"></i> Capítulos manuales (opcional)</summary>
+          <textarea id="manual-chapters" class="input input-textarea" rows="4" spellcheck="false"
+            placeholder="00:00 Intro&#10;03:26 Parte 1&#10;06:38 Parte 2">${escapeMarkup(manualChaptersText)}</textarea>
+          <p class="field-hint">Formato: <strong>MM:SS Título</strong> o <strong>HH:MM:SS Título</strong>. Separadores admitidos: <code>-</code>, <code>–</code>, <code>—</code>. Ejemplo: <code>13:43 - Everytime We Say Goodbye</code>.</p>
+        </details>
       </div>
 
-      <!-- LISTA DE PREVISUALIZACIONES -->
-      <div style="background:rgba(0,0,0,0.2); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.04); margin-bottom:12px; min-height:100px;">
-        ${previewsHtml}
-      </div>
-
-      <!-- CAPÍTULOS MANUALES (COLAPSABLE) -->
-      ${manualChaptersHtml}
-
-      <!-- FOOTER DEL MODAL (SIN BOTÓN CANCELAR) -->
-      <div class="modal-actions" style="justify-content:flex-end; margin-top:16px;">
+      <div class="modal-footer">
+        <span class="modal-footer-info" id="modal-footer-info">Sin elementos listos</span>
+        <div class="modal-toolbar-actions">
+          <button id="modal-cancel" class="btn btn-secondary" type="button">Cancelar</button>
+          <button id="modal-add" class="btn btn-success" type="button"><i class="fas fa-plus"></i> Añadir a la cola</button>
+        </div>
       </div>
     `;
 
-    elements.modalContent.innerHTML = html;
+    const urlField = document.getElementById('add-url');
+    if (urlField) urlField.value = currentItem.url || '';
+    renderPreviewList();
+  }
 
-    // ===== ASIGNAR MANEJADORES DE ERROR DE IMAGEN =====
-    document.querySelectorAll('.thumbnail-img').forEach(img => {
-      img.addEventListener('error', function() {
-        window.fixThumbnailError(this);
-      });
-    });
-    document.querySelectorAll('.playlist-track-thumbnail').forEach(img => {
-      img.addEventListener('error', function() {
-        this.src = defaultThumb;
-        this.onerror = null;
-      });
-    });
+  // ============================================================
+  //  LISTA DE PREVISUALIZACIONES (único bloque que se repinta)
+  // ============================================================
+  function renderPreviewList() {
+    const list = document.getElementById('preview-list');
+    if (!list) return;
 
-    // ============================================================
-    //  ASIGNAR EVENTOS DEL MODAL
-    // ============================================================
-
-    document.getElementById('modal-close-x').addEventListener('click', closeModals);
-    document.getElementById('modal-add').addEventListener('click', addFromModal);
-    document.getElementById('btn-add-cover').addEventListener('click', async () => {
-      try {
-        const coverPath = await api.dialog.selectFile();
-        if (!coverPath) return;
-        currentItem.customCoverPath = coverPath;
-        document.getElementById('add-cover-label').textContent = coverPath.split(/[\\/]/).pop();
-        console.log('🖼️ Portada personalizada seleccionada');
-      } catch (err) {
-        Toast.error('Error al elegir portada', err.message);
-      }
-    });
-
-    // Dividir manual
-    document.getElementById('btn-manual-split').addEventListener('click', () => {
-      const firstUrl = document.getElementById('add-url').value.trim().split('\n').map(s => s.trim()).filter(s => s)[0];
-      if (firstUrl) {
-        if (!firstUrl.includes('youtube.com') && !firstUrl.includes('youtu.be')) {
-          Toast.warning('URL inválida', 'El enlace debe ser de YouTube.');
-          return;
-        }
-        EditorManager.openEditor(firstUrl);
-      } else {
-        Toast.warning('Primero ingresa un enlace.', 'Carga un video antes de abrir el editor.');
-      }
-    });
-
-    // ===== SUBMENÚ: SEPARAR EN PISTAS =====
-    const btnSplit = document.getElementById('btn-split');
-    const splitSubmenu = document.getElementById('split-submenu');
-    let splitOpen = false;
-
-    btnSplit.addEventListener('click', (e) => {
-      e.stopPropagation();
-      splitOpen = !splitOpen;
-      splitSubmenu.style.display = splitOpen ? 'block' : 'none';
-    });
-
-    document.querySelectorAll('.split-option').forEach(btn => {
-      btn.addEventListener('click', function() {
-        const split = this.dataset.split === 'true';
-        currentItem.splitChapters = split;
-        document.getElementById('split-label').textContent = split ? 'Separar' : 'No separar';
-        const icon = document.querySelector('#btn-split i');
-        if (icon) icon.style.color = split ? 'var(--color-accent)' : '';
-        btnSplit.style.borderColor = split ? 'var(--color-accent)' : '';
-        document.getElementById('split-check-true').style.display = split ? 'inline' : 'none';
-        document.getElementById('split-check-false').style.display = split ? 'none' : 'inline';
-        splitSubmenu.style.display = 'none';
-        splitOpen = false;
-        console.log('✂️ Separar en pistas:', split);
-      });
-    });
-
-    // Cerrar submenús al hacer clic fuera
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('#btn-split') && !e.target.closest('#split-submenu')) {
-        splitSubmenu.style.display = 'none';
-        splitOpen = false;
-      }
-    });
-
-    // ===== CHECKBOX DE PREVISUALIZACIÓN =====
-    document.querySelectorAll('.preview-checkbox').forEach(cb => {
-      cb.addEventListener('change', function(e) {
-        const index = parseInt(this.dataset.index);
-        if (!isNaN(index) && previewItems[index]) {
-          previewItems[index].selected = this.checked;
-          console.log(`📋 Preview ${index} seleccionado:`, this.checked);
-        }
-      });
-    });
-
-    // ===== BOTONES "PROCESAR" =====
-    document.querySelectorAll('.process-btn').forEach(btn => {
-      btn.addEventListener('click', function(e) {
-        const index = parseInt(this.dataset.index);
-        if (!isNaN(index) && previewItems[index]) {
-          processPreview(index);
-        }
-      });
-    });
-
-    // ===== BOTONES "REINTENTAR" =====
-    document.querySelectorAll('.retry-btn').forEach(btn => {
-      btn.addEventListener('click', function(e) {
-        const index = parseInt(this.dataset.index);
-        if (!isNaN(index)) {
-          retryPreview(index);
-        }
-      });
-    });
-
-    // ===== TEXTAREA DE URLS (DEBOUNCE) - SIN FETCH AUTOMÁTICO =====
-    const urlInput = document.getElementById('add-url');
-    if (urlInput) {
-      urlInput.addEventListener('input', function() {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          const rawText = this.value.trim();
-          const urls = rawText.split('\n').map(s => s.trim()).filter(s => s);
-          previewItems = previewItems.filter(item => urls.includes(item.url));
-          const existingUrls = new Set(previewItems.map(item => item.url));
-          const newUrls = urls.filter(url => !existingUrls.has(url));
-          
-          if (newUrls.length > 0) {
-            const newItems = newUrls.map(url => {
-              const error = getUrlSupportMessage(url);
-              return {
-                url,
-                data: null,
-                error: error || null,
-                selected: !error,
-                loading: false,
-                processed: Boolean(error),
-              };
-            });
-            previewItems = [...newItems, ...previewItems];
-          }
-          if (newUrls.some(url => getUrlSupportMessage(url))) {
-            Toast.show('Algunos enlaces no se procesarán. Actualmente se admite YouTube y Bandcamp.', 'warning');
-          }
-          
-          renderAddModal();
-        }, 800);
-      });
+    if (previewItems.length === 0) {
+      list.innerHTML = `
+        <div class="preview-empty">
+          <i class="fas fa-link"></i>
+          <p>Aún no hay enlaces. Se listarán aquí en cuanto los pegues arriba.</p>
+        </div>
+      `;
+    } else {
+      list.innerHTML = previewItems.map((item, index) => previewItemMarkup(item, index)).join('');
     }
 
-    // ===== SI YA HAY TEXTO AL ABRIR =====
-    if (currentItem.url) {
-      setTimeout(() => {
-        const rawText = document.getElementById('add-url')?.value || '';
-        if (rawText.trim()) {
-          const urls = rawText.split('\n').map(s => s.trim()).filter(s => s);
-          previewItems = previewItems.filter(item => urls.includes(item.url));
-          const existingUrls = new Set(previewItems.map(item => item.url));
-          const newUrls = urls.filter(url => !existingUrls.has(url));
-          if (newUrls.length > 0) {
-            const newItems = newUrls.map(url => {
-              const error = getUrlSupportMessage(url);
-              return {
-                url,
-                data: null,
-                error: error || null,
-                selected: !error,
-                loading: false,
-                processed: Boolean(error),
-              };
-            });
-            previewItems = [...newItems, ...previewItems];
-            renderAddModal();
-          }
-        }
-      }, 500);
+    updatePreviewCount();
+    updateFooterInfo();
+  }
+
+  function previewItemMarkup(item, index) {
+    const fallback = omcDefaultThumbnail();
+    const data = item.data;
+    const loading = Boolean(item.loading);
+    const processed = Boolean(item.processed);
+    const error = item.error || '';
+    const selected = item.selected !== false;
+    const isPlaylist = Boolean(data && data.isPlaylist);
+
+    let thumb = fallback;
+    if (data && typeof data.thumbnailUrl === 'string' && data.thumbnailUrl) {
+      if (!/(default|hqdefault)\.jpg/i.test(data.thumbnailUrl)) {
+        thumb = safeThumbnailUrl(data.thumbnailUrl, fallback);
+      }
     }
 
-    // ===== PRESERVAR TEXTO DE CAPÍTULOS MANUALES =====
-    const manualTextarea = document.getElementById('manual-chapters');
-    if (manualTextarea) {
-      manualTextarea.addEventListener('input', function() {
-        manualChaptersText = this.value;
-      });
+    const title = (data && data.title)
+      ? data.title
+      : loading ? 'Obteniendo metadatos…'
+        : processed ? 'Sin metadatos disponibles' : 'Sin procesar';
+
+    const artist = (data && data.artist) || '';
+    const duration = (data && data.duration) || '--:--';
+    const chaptersCount = (data && Array.isArray(data.chapters)) ? data.chapters.length : 0;
+
+    let actionBtn = '';
+    if (loading) {
+      actionBtn = '';
+    } else if (error) {
+      actionBtn = item.retryable === false
+        ? ''
+        : `<button class="btn btn-secondary retry-btn" type="button" data-index="${index}"><i class="fas fa-redo"></i> Reintentar</button>`;
+    } else if (!processed) {
+      actionBtn = `<button class="btn btn-secondary process-btn" type="button" data-index="${index}"><i class="fas fa-play"></i> Procesar</button>`;
     }
 
-    console.log('✅ Modal de agregar renderizado correctamente');
+    const tracks = (isPlaylist && Array.isArray(data.entries) && data.entries.length)
+      ? `
+        <div class="preview-tracks">
+          ${data.entries.slice(0, 6).map((entry, trackIndex) => `
+            <div class="preview-track">
+              <img src="${escapeMarkup(safeThumbnailUrl(entry && entry.thumbnail, thumb))}" alt="" loading="lazy">
+              <span class="track-title">${trackIndex + 1}. ${escapeMarkup((entry && entry.title) || 'Pista sin título')}</span>
+              <span>${escapeMarkup((entry && entry.artist) || '')}</span>
+            </div>
+          `).join('')}
+          ${data.entries.length > 6 ? `<div class="preview-track"><span class="track-title">y ${data.entries.length - 6} pistas más…</span></div>` : ''}
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="preview-item${error ? ' has-error' : ''}" data-index="${index}">
+        <input type="checkbox" class="preview-checkbox" data-index="${index}"
+          aria-label="Incluir ${escapeMarkup(title)} en la cola"
+          ${selected ? 'checked' : ''} ${processed ? '' : 'disabled'}>
+        <div class="preview-thumb">
+          <img class="thumbnail-img" src="${escapeMarkup(thumb)}" alt=""
+            data-is-playlist="${isPlaylist}" loading="lazy">
+        </div>
+        <div class="preview-info">
+          <div class="preview-title">
+            ${escapeMarkup(title)}
+            ${loading ? '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i>' : ''}
+          </div>
+          <div class="preview-meta">
+            <span><i class="fas fa-user" aria-hidden="true"></i> ${escapeMarkup(artist || 'Desconocido')}</span>
+            <span><i class="far fa-clock" aria-hidden="true"></i> ${escapeMarkup(duration)}</span>
+            ${error ? `<span class="is-error"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i> ${escapeMarkup(error)}</span>` : ''}
+            ${isPlaylist ? `<span class="is-accent"><i class="fas fa-list" aria-hidden="true"></i> Playlist · ${data.entries ? data.entries.length : '?'} pistas</span>` : ''}
+            ${(!isPlaylist && chaptersCount > 0) ? `<span class="is-accent"><i class="fas fa-scissors" aria-hidden="true"></i> ${chaptersCount} capítulos</span>` : ''}
+          </div>
+          ${tracks}
+        </div>
+        <div class="preview-actions">${actionBtn}</div>
+      </div>
+    `;
+  }
+
+  function updatePreviewCount() {
+    const counter = document.getElementById('preview-count');
+    if (!counter) return;
+    const total = previewItems.length;
+    counter.textContent = total === 0 ? 'Sin elementos' : `${total} enlace${total === 1 ? '' : 's'}`;
+  }
+
+  function updateFooterInfo() {
+    const info = document.getElementById('modal-footer-info');
+    if (!info) return;
+    const ready = previewItems.filter(item => item.selected !== false && item.processed && !item.error && item.data).length;
+    const pending = previewItems.filter(item => !item.processed).length;
+    const parts = [`${ready} listo${ready === 1 ? '' : 's'}`];
+    if (pending > 0) parts.push(`${pending} sin procesar`);
+    parts.push(currentItem.splitChapters ? 'Separar en pistas' : 'Pista única');
+    info.textContent = parts.join(' · ');
+  }
+
+  // ============================================================
+  //  SINCRONIZAR URLs DEL TEXTAREA CON LA LISTA
+  // ============================================================
+  function createPreviewItem(url) {
+    const supportError = getUrlSupportMessage(url);
+    return {
+      url,
+      data: null,
+      error: supportError || null,
+      selected: !supportError,
+      loading: false,
+      processed: Boolean(supportError),
+      retryable: !supportError,
+    };
+  }
+
+  function syncUrlsFromText(rawText) {
+    const urls = [...new Set(
+      String(rawText || '').split('\n').map(line => line.trim()).filter(Boolean)
+    )];
+
+    const previous = new Map(previewItems.map(item => [item.url, item]));
+    let blocked = 0;
+    const next = urls.map(url => {
+      if (previous.has(url)) return previous.get(url);
+      const item = createPreviewItem(url);
+      if (item.retryable === false) blocked++;
+      return item;
+    });
+
+    const added = next.length - previous.size;
+    previewItems = next;
+    currentItem.url = urls.join('\n');
+
+    if (blocked > 0) {
+      Toast.show('Algunos enlaces no se procesarán: sólo se admite YouTube y Bandcamp.', 'warning');
+    }
+
+    renderPreviewList();
+    if (added > 0) {
+      console.log(`🔗 ${added} enlace(s) nuevo(s) detectado(s)`);
+    }
   }
 
   // ============================================================
   //  PROCESAR UN PREVIEW INDIVIDUAL (BAJO DEMANDA)
   // ============================================================
   async function processPreview(index) {
-    if (index < 0 || index >= previewItems.length) return;
     const item = previewItems[index];
     if (!item || item.loading) return;
     if (item.processed && !item.error) return;
 
-    const supportMessage = getUrlSupportMessage(item.url);
-    if (supportMessage) {
-      item.error = supportMessage;
+    const supportError = getUrlSupportMessage(item.url);
+    if (supportError) {
+      item.error = supportError;
       item.processed = true;
       item.selected = false;
-      renderAddModal();
+      item.retryable = false;
+      renderPreviewList();
       return;
     }
 
     item.loading = true;
     item.error = null;
-    renderAddModal();
-
-    if (typeof window.showLoading === 'function') {
-      window.showLoading(true, 'Obteniendo metadatos...', 0);
-    }
+    renderPreviewList();
 
     try {
       console.log(`🔍 Procesando: ${item.url}`);
       const data = await api.ytdlp.getMetadata(item.url);
       item.data = data;
-      item.loading = false;
       item.processed = true;
       item.error = null;
       console.log(`✅ Metadatos obtenidos: ${data.title}`);
       console.log(`   Duración: ${data.duration} | Artista: ${data.artist || 'N/A'} | Playlist: ${data.isPlaylist || false}`);
     } catch (err) {
-      item.loading = false;
       item.processed = true;
-      item.error = err.message || 'Error al obtener metadatos';
+      item.error = err.message || 'No se pudieron obtener los metadatos';
       console.error(`❌ Error procesando ${item.url}:`, err);
     } finally {
-      if (typeof window.showLoading === 'function') {
-        window.showLoading(false);
-      }
-      renderAddModal();
+      item.loading = false;
+      renderPreviewList();
     }
   }
 
   // ============================================================
-  //  FETCH PREVIEWS (PROCESAMIENTO MÚLTIPLE - OPCIONAL)
+  //  FETCH PREVIEWS (procesamiento múltiple)
   // ============================================================
   async function fetchPreviews(urls) {
-    if (isFetching) return;
+    if (isFetching || !Array.isArray(urls) || urls.length === 0) return;
     isFetching = true;
 
     if (typeof window.showLoading === 'function') {
@@ -618,136 +616,103 @@ const ModalManager = (() => {
     }
 
     const urlsSet = new Set(urls);
-    previewItems = previewItems.map(item => {
-      if (urlsSet.has(item.url)) {
-        return { ...item, loading: true, error: null };
-      }
-      return item;
-    });
-    renderAddModal();
+    previewItems = previewItems.map(item =>
+      urlsSet.has(item.url) ? { ...item, loading: true, error: null } : item
+    );
+    renderPreviewList();
 
     const total = urls.length;
     let completed = 0;
 
-    const promises = urls.map(async (url) => {
+    await Promise.all(urls.map(async (url) => {
+      const index = previewItems.findIndex(item => item.url === url);
       try {
-        console.log(`🔍 Obteniendo metadatos para: ${url}`);
         const data = await api.ytdlp.getMetadata(url);
-        const index = previewItems.findIndex(item => item.url === url);
         if (index !== -1) {
           previewItems[index].data = data;
-          previewItems[index].loading = false;
           previewItems[index].processed = true;
           previewItems[index].error = null;
-          console.log(`✅ Metadatos obtenidos: ${data.title}`);
+          previewItems[index].selected = true;
         }
       } catch (err) {
-        const index = previewItems.findIndex(item => item.url === url);
         if (index !== -1) {
-          previewItems[index].loading = false;
           previewItems[index].processed = true;
-          previewItems[index].error = err.message || 'Error al obtener metadatos';
-          console.error(`❌ Error en preview de ${url}:`, err);
+          previewItems[index].error = err.message || 'No se pudieron obtener los metadatos';
         }
+        console.error(`❌ Error en preview de ${url}:`, err);
       } finally {
+        if (index !== -1) previewItems[index].loading = false;
         completed++;
         if (typeof window.updateLoadingProgress === 'function') {
-          const percent = (completed / total) * 100;
-          window.updateLoadingProgress(percent, `Obteniendo metadatos (${completed}/${total})`);
+          window.updateLoadingProgress((completed / total) * 100, `Obteniendo metadatos (${completed}/${total})`);
         }
-        renderAddModal();
+        renderPreviewList();
       }
-    });
+    }));
 
-    await Promise.all(promises);
     isFetching = false;
-
-    if (typeof window.showLoading === 'function') {
-      window.showLoading(false);
-    }
-
-    console.log(`📊 Previsualización completada: ${previewItems.length} items`);
+    if (typeof window.showLoading === 'function') window.showLoading(false);
+    console.log(`📊 Previsualización completada: ${previewItems.length} elementos`);
   }
 
-  // ============================================================
-  //  REINTENTAR PREVIEW
-  // ============================================================
   function retryPreview(index) {
-    if (index >= 0 && index < previewItems.length) {
-      const item = previewItems[index];
-      if (item) {
-        previewItems[index].loading = false;
-        previewItems[index].error = null;
-        previewItems[index].processed = false;
-        processPreview(index);
-        console.log(`🔄 Reintentando preview ${index}: ${item.url}`);
-      }
-    }
+    const item = previewItems[index];
+    if (!item) return;
+    item.loading = false;
+    item.error = null;
+    item.processed = false;
+    console.log(`🔄 Reintentando preview ${index + 1}: ${item.url}`);
+    processPreview(index);
   }
 
   // ============================================================
-  //  SET CURRENT CHAPTERS (desde editor)
+  //  CAPÍTULOS DESDE EL EDITOR
   // ============================================================
   function setCurrentChapters(chapters) {
     if (!chapters || chapters.length === 0) {
       currentItem.chapters = [];
-      currentItem.splitChapters = false;
-      const btnSplit = document.getElementById('btn-split');
-      if (btnSplit) {
-        document.getElementById('split-label').textContent = 'No separar';
-        btnSplit.style.borderColor = '';
-        const icon = btnSplit.querySelector('i');
-        if (icon) icon.style.color = '';
-        document.getElementById('split-check-true').style.display = 'none';
-        document.getElementById('split-check-false').style.display = 'inline';
-      }
+      setSplitMode(false);
       return;
     }
-    currentItem.chapters = chapters.map(c => ({
-      ...c,
-      isSelected: c.isSelected !== undefined ? c.isSelected : true,
-      collaborator: c.collaborator || '',
-      trackNumber: c.trackNumber || '',
+    currentItem.chapters = chapters.map(chapter => ({
+      ...chapter,
+      isSelected: chapter.isSelected !== undefined ? chapter.isSelected : true,
+      collaborator: chapter.collaborator || '',
+      trackNumber: chapter.trackNumber || '',
     }));
-    currentItem.splitChapters = true;
-    const btnSplit = document.getElementById('btn-split');
-    if (btnSplit) {
-      document.getElementById('split-label').textContent = 'Separar';
-      btnSplit.style.borderColor = 'var(--color-accent)';
-      const icon = btnSplit.querySelector('i');
-      if (icon) icon.style.color = 'var(--color-accent)';
-      document.getElementById('split-check-true').style.display = 'inline';
-      document.getElementById('split-check-false').style.display = 'none';
-    }
-    console.log(`📥 Capítulos actualizados desde editor: ${currentItem.chapters.length}`);
+    setSplitMode(true);
+    console.log(`📥 Capítulos actualizados desde el editor: ${currentItem.chapters.length}`);
+  }
+
+  function setSplitMode(split) {
+    currentItem.splitChapters = Boolean(split);
+    const selector = `input[name="split-mode"][value="${split ? 'split' : 'single'}"]`;
+    const input = elements.modalContent ? elements.modalContent.querySelector(selector) : null;
+    if (input) input.checked = true;
+    updateFooterInfo();
   }
 
   // ============================================================
   //  VALIDAR CAPÍTULOS MANUALES
   // ============================================================
   function validateManualChapters(text) {
-    const lines = text.split('\n').map(s => s.trim()).filter(s => s);
-    
+    const lines = String(text || '').split('\n').map(line => line.trim()).filter(Boolean);
+
     if (lines.length === 0) {
       return { valid: false, error: 'No hay capítulos manuales. Escribe al menos una línea.' };
     }
 
-    // Regex mejorado: acepta " - ", "-", "–", "—" como separadores opcionales
-    // Formato: MM:SS o HH:MM:SS, separador opcional, título
+    // Acepta " - ", "-", "–", "—" como separadores opcionales
     const regex = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*[-–—]?\s*(.+)$/;
     const errors = [];
     const parsed = [];
 
-    console.log(`🔍 Validando ${lines.length} líneas de capítulos manuales...`);
-
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const match = line.match(regex);
-      
+
       if (!match) {
-        const errMsg = `Línea ${i + 1}: "${line}" no tiene el formato correcto. Usa "MM:SS Título" o "HH:MM:SS Título".`;
-        errors.push(errMsg);
-        console.warn(`⚠️ ${errMsg}`);
+        errors.push(`Línea ${i + 1}: "${line}" no tiene el formato correcto. Usa "MM:SS Título" o "HH:MM:SS Título".`);
         continue;
       }
 
@@ -755,26 +720,20 @@ const ModalManager = (() => {
       let isHoursFormat = false;
 
       if (match[3] !== undefined) {
-        // Formato HH:MM:SS
         isHoursFormat = true;
         const hours = parseInt(match[1], 10);
         const minutes = parseInt(match[2], 10);
         const seconds = parseInt(match[3], 10);
         if (minutes >= 60 || seconds >= 60) {
-          const errMsg = `Línea ${i + 1}: en formato HH:MM:SS, minutos y segundos deben ser menores a 60.`;
-          errors.push(errMsg);
-          console.warn(`⚠️ ${errMsg}`);
+          errors.push(`Línea ${i + 1}: en formato HH:MM:SS, minutos y segundos deben ser menores a 60.`);
           continue;
         }
         start = hours * 3600 + minutes * 60 + seconds;
       } else {
-        // Formato MM:SS
         const minutes = parseInt(match[1], 10);
         const seconds = parseInt(match[2], 10);
         if (seconds >= 60) {
-          const errMsg = `Línea ${i + 1}: los segundos deben ser menores a 60.`;
-          errors.push(errMsg);
-          console.warn(`⚠️ ${errMsg}`);
+          errors.push(`Línea ${i + 1}: los segundos deben ser menores a 60.`);
           continue;
         }
         start = minutes * 60 + seconds;
@@ -782,19 +741,16 @@ const ModalManager = (() => {
 
       const title = match[4].trim();
       if (!title) {
-        const errMsg = `Línea ${i + 1}: falta el título del capítulo.`;
-        errors.push(errMsg);
-        console.warn(`⚠️ ${errMsg}`);
+        errors.push(`Línea ${i + 1}: falta el título del capítulo.`);
         continue;
       }
 
       parsed.push({ start, title, line: i + 1, isHoursFormat });
-      console.log(`   ✓ Línea ${i + 1}: ${title} @ ${start}s (${match[1]}:${match[2]}${match[3] ? ':' + match[3] : ''})`);
     }
 
     if (errors.length > 0) {
-      return { 
-        valid: false, 
+      return {
+        valid: false,
         error: `Se encontraron ${errors.length} error(es) en los capítulos manuales.`,
         details: errors.join('\n'),
       };
@@ -804,14 +760,12 @@ const ModalManager = (() => {
       return { valid: false, error: 'No se pudo interpretar ningún capítulo. Revisa el formato.', details: '' };
     }
 
-    // Verificar orden ascendente
     for (let i = 1; i < parsed.length; i++) {
       if (parsed[i].start <= parsed[i - 1].start) {
-        const errMsg = `Línea ${parsed[i].line}: el tiempo (${OMC.utils.formatTime(parsed[i].start)}) debe ser mayor que el capítulo anterior (${OMC.utils.formatTime(parsed[i - 1].start)}).`;
-        return { 
-          valid: false, 
+        return {
+          valid: false,
           error: 'Los capítulos no están en orden ascendente.',
-          details: errMsg,
+          details: `Línea ${parsed[i].line}: el tiempo (${OMC.utils.formatTime(parsed[i].start)}) debe ser mayor que el capítulo anterior (${OMC.utils.formatTime(parsed[i - 1].start)}).`,
         };
       }
     }
@@ -821,76 +775,56 @@ const ModalManager = (() => {
   }
 
   // ============================================================
-  //  AÑADIR DESDE MODAL (PLAYLISTS COMO BLOQUE)
+  //  AÑADIR DESDE MODAL (playlists como bloque)
   // ============================================================
   async function addFromModal() {
-    const selectedItems = previewItems.filter(item => 
+    const selectedItems = previewItems.filter(item =>
       item.selected !== false && !item.error && item.data && item.processed
     );
-    
+
     if (selectedItems.length === 0) {
-      window.showChapterWarning('Sin elementos', 'No hay elementos válidos seleccionados. Procesa y selecciona al menos uno.');
+      window.showChapterWarning(
+        'Sin elementos válidos',
+        'Procesa y selecciona al menos un enlace antes de añadirlo a la cola.'
+      );
+      focusPreviewList();
       return;
     }
 
-    const splitLabel = document.getElementById('split-label');
-    const splitChapters = splitLabel ? splitLabel.textContent === 'Separar' : false;
-    const manualText = document.getElementById('manual-chapters')?.value || '';
-    // Guardar en variable de módulo para preservar
+    const manualTextarea = document.getElementById('manual-chapters');
+    const manualText = (manualTextarea ? manualTextarea.value : manualChaptersText) || '';
     manualChaptersText = manualText;
+    const wantsSplit = Boolean(currentItem.splitChapters);
 
     // ===== VALIDACIÓN DE CAPÍTULOS MANUALES =====
-    if (splitChapters && manualText.trim()) {
-      console.log('📝 Validando capítulos manuales...');
+    if (wantsSplit && manualText.trim()) {
       const validation = validateManualChapters(manualText);
-      
       if (!validation.valid) {
         window.showChapterError(
           'Error en capítulos manuales',
           validation.error,
           validation.details || ''
         );
-        const manualTextarea = document.getElementById('manual-chapters');
-        if (manualTextarea) {
-          const details = manualTextarea.closest('details');
-          if (details) details.open = true;
-          manualTextarea.focus();
-          manualTextarea.style.borderColor = 'var(--color-error)';
-          setTimeout(() => {
-            manualTextarea.style.borderColor = '';
-          }, 4000);
-        }
+        highlightManualChapters();
         return;
       }
-      console.log(`✅ Capítulos manuales validados: ${validation.chapters.length}`);
     }
 
-    // Si "Separar" activo pero sin manuales ni automáticos
-    if (splitChapters && !manualText.trim()) {
-      const hasAutoChapters = selectedItems.some(item => 
-        item.data?.chapters && item.data.chapters.length > 0
+    if (wantsSplit && !manualText.trim()) {
+      const hasAutoChapters = selectedItems.some(item =>
+        item.data && Array.isArray(item.data.chapters) && item.data.chapters.length > 0
       );
       if (!hasAutoChapters) {
         window.showChapterError(
           'Faltan capítulos',
-          'Seleccionaste "Separar en pistas" pero no hay capítulos manuales ni automáticos disponibles.',
-          'Escribe capítulos manuales en el campo inferior o desactiva la opción "Separar en pistas".'
+          'Elegiste "Separar en pistas" pero no hay capítulos manuales ni automáticos disponibles.',
+          'Escribe capítulos en el campo inferior o cambia el formato de salida a "Pista única".'
         );
-        const manualTextarea = document.getElementById('manual-chapters');
-        if (manualTextarea) {
-          const details = manualTextarea.closest('details');
-          if (details) details.open = true;
-          manualTextarea.focus();
-          manualTextarea.style.borderColor = 'var(--color-error)';
-          setTimeout(() => {
-            manualTextarea.style.borderColor = '';
-          }, 4000);
-        }
+        highlightManualChapters();
         return;
       }
     }
 
-    // Mostrar overlay de carga
     if (typeof window.showLoading === 'function') {
       window.showLoading(true, 'Añadiendo elementos...', 0);
     }
@@ -903,67 +837,51 @@ const ModalManager = (() => {
       processed++;
       try {
         if (typeof window.updateLoadingProgress === 'function') {
-          window.updateLoadingProgress((processed / total) * 100, `Añadiendo ${item.data?.title || item.url}`);
+          window.updateLoadingProgress((processed / total) * 100, `Añadiendo ${(item.data && item.data.title) || item.url}`);
         }
 
         const data = item.data;
-        if (!data) {
-          console.warn('⚠️ Datos no disponibles para', item.url);
-          continue;
-        }
+        if (!data) continue;
 
-        // Determinar capítulos
         let chapters = [];
         let split = false;
-        if (!data.isPlaylist) {
-          if (manualText.trim()) {
-            // ✅ CORRECCIÓN CRÍTICA: parseTime en lugar de parseFloat
-            const totalDuration = data.duration ? OMC.utils.parseTime(data.duration) : 0;
-            console.log(`⏱️ Duración del video: "${data.duration}" → ${totalDuration}s (${OMC.utils.formatTime(totalDuration)})`);
-            
-            const manualChapters = parseManualChapters(manualText, totalDuration);
-            console.log(`✂️ Capítulos parseados desde texto manual: ${manualChapters.length}`);
-            
-            if (manualChapters.length > 0) {
-              chapters = manualChapters.map(c => ({ 
-                ...c, 
-                isSelected: true, 
-                collaborator: '', 
-                trackNumber: '' 
-              }));
-              split = true;
-              // Log detallado de cada capítulo
-              chapters.forEach((ch, idx) => {
-                console.log(`   [${idx + 1}] "${ch.title}" | ${OMC.utils.formatTime(ch.start)} → ${OMC.utils.formatTime(ch.end)}`);
-              });
-            } else {
-              window.showChapterError(
-                'Error al parsear',
-                'No se pudieron interpretar los capítulos manuales.',
-                'Verifica el formato: MM:SS Título o HH:MM:SS Título'
-              );
-              if (typeof window.showLoading === 'function') {
-                window.showLoading(false);
-              }
-              return;
-            }
-          } else if (splitChapters && data.chapters && data.chapters.length > 0) {
-            chapters = data.chapters.map(c => ({ 
-              ...c, 
-              isSelected: true, 
-              collaborator: '', 
-              trackNumber: '' 
-            }));
-            split = true;
-            console.log(`✂️ Usando ${chapters.length} capítulos automáticos de YouTube`);
+
+        if (data.isPlaylist) {
+          console.log('📋 Playlist detectada: se añade como un solo bloque');
+        } else if (manualText.trim()) {
+          const totalDuration = data.duration ? OMC.utils.parseTime(data.duration) : 0;
+          const manualChapters = parseManualChapters(manualText, totalDuration);
+
+          if (manualChapters.length === 0) {
+            window.showChapterError(
+              'Error al interpretar capítulos',
+              'No se pudieron interpretar los capítulos manuales.',
+              'Verifica el formato: MM:SS Título o HH:MM:SS Título'
+            );
+            if (typeof window.showLoading === 'function') window.showLoading(false);
+            return;
           }
-        } else {
-          chapters = [];
-          split = false;
-          console.log(`📋 Playlist detectada: no se separan capítulos`);
+
+          chapters = manualChapters.map(chapter => ({
+            ...chapter,
+            isSelected: true,
+            collaborator: '',
+            trackNumber: '',
+          }));
+          split = true;
+          console.log(`✂️ ${chapters.length} capítulos desde texto manual`);
+        } else if (wantsSplit && Array.isArray(data.chapters) && data.chapters.length > 0) {
+          chapters = data.chapters.map(chapter => ({
+            ...chapter,
+            isSelected: true,
+            collaborator: '',
+            trackNumber: '',
+          }));
+          split = true;
+          console.log(`✂️ ${chapters.length} capítulos automáticos del vídeo`);
         }
 
-        const itemToAdd = {
+        const queueItem = {
           url: item.url,
           title: data.title || 'Título no disponible',
           artist: data.artist || 'Artista desconocido',
@@ -979,126 +897,94 @@ const ModalManager = (() => {
           splitChapters: split,
           customCoverPath: currentItem.customCoverPath || '',
           status: 'En cola',
-          isPlaylist: data.isPlaylist || false,
+          isPlaylist: Boolean(data.isPlaylist),
           entries: data.entries || [],
         };
 
-        console.log(`📦 Añadiendo a cola: "${itemToAdd.title}" con ${chapters.length} capítulo(s)`);
-        const added = QueueManager.addItem(itemToAdd);
-        if (added) addedCount++;
+        console.log(`📦 Añadiendo a cola: "${queueItem.title}" con ${chapters.length} capítulo(s)`);
+        if (QueueManager.addItem(queueItem)) addedCount++;
       } catch (err) {
         console.error(`❌ Error añadiendo ${item.url}:`, err);
         if (typeof Swal !== 'undefined') {
           Swal.fire({
             icon: 'error',
-            title: 'Error al añadir',
+            title: 'No se pudo añadir el elemento',
             text: err.message || 'Error desconocido',
-            background: '#1a1a1a',
-            color: '#fff',
-            confirmButtonColor: '#00FF7B',
+            background: 'var(--color-background)',
+            color: 'var(--color-text)',
+            confirmButtonColor: 'var(--color-accent)',
           });
         }
       }
     }
 
-    if (typeof window.showLoading === 'function') {
-      window.showLoading(false);
-    }
+    if (typeof window.showLoading === 'function') window.showLoading(false);
 
     if (addedCount > 0) {
       closeModals();
-      Toast.show(`✅ Se añadieron ${addedCount} elemento(s) a la cola.`, 'success');
+      Toast.show(`✅ ${addedCount} elemento(s) añadido(s) a la cola.`, 'success');
       previewItems = [];
       manualChaptersText = '';
-      currentItem = {
-        url: '',
-        title: '',
-        artist: '',
-        album: '',
-        albumArtist: '',
-        collaborators: '',
-        genre: '',
-        year: '',
-        trackNumber: '',
-        thumbnailUrl: '',
-        duration: '',
-        chapters: [],
-        splitChapters: false,
-        customCoverPath: '',
-        isPlaylist: false,
-        entries: [],
-      };
-      console.log('🧹 Modal reseteado después de añadir');
+      currentItem = createEmptyItem();
+      console.log('🧹 Modal reiniciado después de añadir');
     } else {
-      window.showChapterWarning('Sin cambios', 'No se pudo añadir ningún elemento.');
+      window.showChapterWarning('Sin cambios', 'No se pudo añadir ningún elemento a la cola.');
     }
   }
 
+  function focusPreviewList() {
+    const list = document.getElementById('preview-list');
+    if (list) list.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function highlightManualChapters() {
+    const textarea = document.getElementById('manual-chapters');
+    if (!textarea) return;
+    const details = textarea.closest('details');
+    if (details) details.open = true;
+    textarea.focus();
+    textarea.style.borderColor = 'var(--color-error)';
+    setTimeout(() => { textarea.style.borderColor = ''; }, 4000);
+  }
+
   // ============================================================
-  //  PARSEAR CAPÍTULOS MANUALES (CORREGIDO)
+  //  PARSEAR CAPÍTULOS MANUALES
   // ============================================================
   function parseManualChapters(text, totalDuration) {
-    const lines = text.split('\n').map(s => s.trim()).filter(s => s);
+    const lines = String(text || '').split('\n').map(line => line.trim()).filter(Boolean);
     const chapters = [];
-    // Regex mejorado: acepta " - ", "-", "–", "—" como separadores
     const regex = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*[-–—]?\s*(.+)$/;
-    
-    console.log(`🔧 parseManualChapters: ${lines.length} líneas, duración total: ${totalDuration}s`);
-    
+
     for (const line of lines) {
       const match = line.match(regex);
       if (!match) {
-        console.warn(`   ⚠️ Línea ignorada (no coincide regex): "${line}"`);
+        console.warn(`   ⚠️ Línea ignorada (no coincide con el formato): "${line}"`);
         continue;
       }
 
       let start = 0;
-      let title = match[4].trim();
+      const title = match[4].trim();
 
       if (match[3] !== undefined) {
-        // HH:MM:SS
-        const hours = parseInt(match[1], 10);
-        const minutes = parseInt(match[2], 10);
-        const seconds = parseInt(match[3], 10);
-        start = hours * 3600 + minutes * 60 + seconds;
+        start = parseInt(match[1], 10) * 3600 + parseInt(match[2], 10) * 60 + parseInt(match[3], 10);
       } else {
-        // MM:SS
-        const minutes = parseInt(match[1], 10);
-        const seconds = parseInt(match[2], 10);
-        start = minutes * 60 + seconds;
+        start = parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
       }
 
-      if (start < 0) {
-        console.warn(`   ⚠️ Capítulo "${title}" descartado: start negativo`);
-        continue;
-      }
-
-      // Solo descartar si tenemos una duración válida Y el capítulo empieza después
+      if (start < 0) continue;
       if (totalDuration > 0 && start >= totalDuration) {
-        console.warn(`   ⚠️ Capítulo "${title}" descartado: empieza en ${start}s (${OMC.utils.formatTime(start)}) pero la duración es ${totalDuration}s (${OMC.utils.formatTime(totalDuration)})`);
+        console.warn(`   ⚠️ Capítulo "${title}" descartado: empieza después del final del audio`);
         continue;
       }
 
-      chapters.push({ 
-        title, 
-        start, 
-        end: 0, 
-        isSelected: true, 
-        videoUrl: '' 
-      });
-      console.log(`   ✓ Capítulo añadido: "${title}" @ ${start}s`);
+      chapters.push({ title, start, end: 0, isSelected: true, videoUrl: '' });
     }
 
-    if (chapters.length === 0) {
-      console.warn('   ❌ No se generó ningún capítulo');
-      return chapters;
-    }
+    if (chapters.length === 0) return chapters;
 
     chapters.sort((a, b) => a.start - b.start);
-
     for (let i = 0; i < chapters.length; i++) {
-      const nextStart = (i + 1 < chapters.length) ? chapters[i + 1].start : (totalDuration || 0);
-      chapters[i].end = nextStart;
+      chapters[i].end = (i + 1 < chapters.length) ? chapters[i + 1].start : (totalDuration || 0);
     }
 
     console.log(`   ✅ Total capítulos parseados: ${chapters.length}`);
@@ -1106,9 +992,46 @@ const ModalManager = (() => {
   }
 
   // ============================================================
+  //  PORTADA DEL MODAL DE AGREGAR
+  // ============================================================
+  async function pickAddCover() {
+    try {
+      const coverPath = await api.dialog.selectFile();
+      if (!coverPath) return;
+      currentItem.customCoverPath = coverPath;
+      const label = document.getElementById('add-cover-label');
+      if (label) label.textContent = basename(coverPath);
+      Toast.show('Portada personalizada lista para aplicarse.', 'success');
+      console.log('🖼️ Portada personalizada seleccionada');
+    } catch (err) {
+      Toast.error('No se pudo elegir la portada', err.message);
+    }
+  }
+
+  // ============================================================
+  //  EDITOR DE CAPÍTULOS (dividir manualmente)
+  // ============================================================
+  function openManualEditor() {
+    const urlField = document.getElementById('add-url');
+    const firstUrl = String((urlField && urlField.value) || currentItem.url || '')
+      .split('\n').map(line => line.trim()).filter(Boolean)[0];
+
+    if (!firstUrl) {
+      Toast.warning('Falta un enlace', 'Añade primero la dirección del vídeo que quieres dividir.');
+      return;
+    }
+    if (!/youtube\.com|youtu\.be/i.test(firstUrl)) {
+      Toast.warning('Enlace no válido', 'El editor de capítulos sólo funciona con vídeos de YouTube.');
+      return;
+    }
+    EditorManager.openEditor(firstUrl);
+  }
+
+  // ============================================================
   //  MODAL DE EDICIÓN
   // ============================================================
   function openEdit(item) {
+    if (!item) return;
     if (item.isCompleted || item.isDownloading) {
       Toast.error('No se puede editar', 'No se puede editar durante la descarga o si ya está completado.');
       return;
@@ -1118,127 +1041,146 @@ const ModalManager = (() => {
     console.log('✏️ Modal de edición abierto para:', item.title);
   }
 
+  function fieldMarkup(id, label, value, placeholder) {
+    return `
+      <label class="form-field">
+        <span class="field-label">${escapeMarkup(label)}</span>
+        <input type="text" id="${id}" placeholder="${escapeMarkup(placeholder || label)}" value="${escapeMarkup(value || '')}">
+      </label>
+    `;
+  }
+
   function renderEditModal() {
     if (!itemToEdit) return;
     const item = itemToEdit;
-    const isPlaylist = item.isPlaylist || false;
-    const hasChapters = !isPlaylist && item.chapters && item.chapters.length > 0;
+    const isPlaylist = Boolean(item.isPlaylist);
+    const chapters = Array.isArray(item.chapters) ? item.chapters : [];
+    const hasChapters = !isPlaylist && chapters.length > 0;
     const entries = isPlaylist ? (item.entries || []) : [];
+
+    const subtitle = isPlaylist
+      ? 'Los datos globales se aplican a toda la playlist; abajo puedes revisar cada pista.'
+      : hasChapters
+        ? 'Los datos globales se aplicarán a todas las pistas del bloque.'
+        : 'Revisa y corrige los metadatos antes de descargar.';
 
     let html = `
       <div class="modal-header">
-        <div>
-          <h2><i class="fas fa-edit" style="color: var(--color-info);"></i> Editar Metadatos</h2>
-          <p style="font-size:var(--font-size-body);">
-            ${isPlaylist ? 'Metadatos globales para la playlist. Las pistas se muestran abajo.' : 
-              (hasChapters ? 'Los metadatos globales se aplicarán a todas las pistas.' : 'Edita los metadatos de la pista.')}
-          </p>
+        <div class="modal-title-group">
+          <span class="modal-eyebrow"><i class="fas fa-pen"></i> Editar metadatos</span>
+          <h2 id="modal-title">${escapeMarkup(item.title || 'Elemento de la cola')}</h2>
+          <p>${escapeMarkup(subtitle)}</p>
         </div>
-        <button id="modal-close-x" class="btn-icon" style="background:transparent; border:none; color:#FF5A5A; font-size:24px; cursor:pointer; padding:4px 10px;">
+        <button id="modal-close-x" class="modal-close" type="button" title="Cerrar" aria-label="Cerrar">
           <i class="fas fa-times"></i>
         </button>
       </div>
-      <div class="modal-divider"></div>
-    `;
 
-    html += `
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
-        ${(!hasChapters && !isPlaylist) ? `
-          <input type="text" id="edit-title" placeholder="Título" value="${escapeMarkup(item.title || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        ` : ''}
-        <input type="text" id="edit-artist" placeholder="Intérpretes" value="${escapeMarkup(item.artist || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        <input type="text" id="edit-album" placeholder="Álbum" value="${escapeMarkup(item.album || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        <input type="text" id="edit-albumartist" placeholder="Intérprete del Álbum" value="${escapeMarkup(item.albumArtist || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        <input type="text" id="edit-genre" placeholder="Género" value="${escapeMarkup(item.genre || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        <input type="text" id="edit-year" placeholder="Año" value="${escapeMarkup(item.year || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        <input type="text" id="edit-collaborator" placeholder="Colaborador (global)" value="${escapeMarkup(item.collaborators || item.artist || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        ${(!hasChapters && !isPlaylist) ? `
-          <input type="text" id="edit-track" placeholder="Núm. de Pista" value="${escapeMarkup(item.trackNumber || '')}" style="padding:10px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.06); border-radius:8px; color:var(--color-text); font-family:var(--font-family); font-size:var(--font-size-body);">
-        ` : ''}
-      </div>
-    `;
+      <div class="modal-body">
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">1</span> Datos del audio</h3>
+          </div>
+          <div class="form-grid">
+            ${(!hasChapters && !isPlaylist) ? fieldMarkup('edit-title', 'Título', item.title, 'Título de la pista') : ''}
+            ${fieldMarkup('edit-artist', 'Intérpretes', item.artist, 'Artista o artistas')}
+            ${fieldMarkup('edit-album', 'Álbum', item.album, 'Álbum')}
+            ${fieldMarkup('edit-albumartist', 'Intérprete del álbum', item.albumArtist, 'Intérprete del álbum')}
+            ${fieldMarkup('edit-genre', 'Género', item.genre, 'Género')}
+            ${fieldMarkup('edit-year', 'Año', item.year, 'Año')}
+            ${fieldMarkup('edit-collaborator', 'Colaborador', item.collaborators || item.artist, 'Colaborador (se aplica a todo el bloque)')}
+            ${(!hasChapters && !isPlaylist) ? fieldMarkup('edit-track', 'Número de pista', item.trackNumber, 'Nº de pista') : ''}
+          </div>
+        </section>
 
-    html += `
-      <div style="display:flex; align-items:center; gap:16px; margin-bottom:16px; padding:8px 12px; background:rgba(255,255,255,0.02); border-radius:8px; border:1px solid rgba(255,255,255,0.04);">
-        <span style="color:rgba(255,255,255,0.6); font-size:var(--font-size-body);"><i class="fas fa-image"></i> Portada:</span>
-        <button id="btn-cover" class="btn btn-secondary" style="padding:6px 16px; font-size:var(--font-size-body);"><i class="fas fa-upload"></i> Seleccionar</button>
-        <span id="cover-filename" style="color:rgba(255,255,255,0.4); font-size:var(--font-size-caption);">${escapeMarkup(item.customCoverPath ? item.customCoverPath.split(/[\\/]/).pop() : 'Ninguna')}</span>
-      </div>
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">2</span> Portada</h3>
+          </div>
+          <div class="cover-row">
+            <span class="cover-label"><i class="fas fa-image"></i> Imagen</span>
+            <button id="btn-cover" class="btn btn-secondary" type="button"><i class="fas fa-upload"></i> Seleccionar</button>
+            <span id="cover-filename" class="cover-filename">${escapeMarkup(item.customCoverPath ? basename(item.customCoverPath) : 'Ninguna')}</span>
+          </div>
+        </section>
     `;
 
     if (hasChapters) {
       html += `
-        <div style="margin-top:8px; background:rgba(0,0,0,0.15); border-radius:8px; padding:12px; max-height:240px; overflow-y:auto;">
-          <div style="display:grid; grid-template-columns: 2fr 0.6fr 0.6fr 0.4fr 36px; gap:8px; padding:4px 8px; margin-bottom:6px; color:rgba(255,255,255,0.5); font-size:var(--font-size-caption); font-weight:600; border-bottom:1px solid rgba(255,255,255,0.04);">
-            <span>Título</span>
-            <span style="text-align:center;">Inicio</span>
-            <span style="text-align:center;">Fin</span>
-            <span style="text-align:center;">#</span>
-            <span></span>
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">3</span> Pistas del bloque</h3>
+            <span class="modal-hint">${chapters.length} pista(s)</span>
           </div>
-          <div id="edit-chapters-list">
-            ${item.chapters.map((ch, idx) => `
-              <div class="chapter-row" data-idx="${idx}" style="display:grid; grid-template-columns: 2fr 0.6fr 0.6fr 0.4fr 36px; gap:8px; align-items:center; margin-bottom:4px;">
-                <input type="text" placeholder="Título" value="${escapeMarkup(ch.title || '')}" style="padding:6px 8px; border-radius:6px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.04); color:var(--color-text); font-size:var(--font-size-body);">
-                <input type="text" placeholder="Inicio" value="${OMC.utils.formatTime(ch.start)}" style="padding:6px 4px; border-radius:6px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.04); color:var(--color-text); font-size:var(--font-size-body); text-align:center; width:100%;">
-                <input type="text" placeholder="Fin" value="${OMC.utils.formatTime(ch.end)}" style="padding:6px 4px; border-radius:6px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.04); color:var(--color-text); font-size:var(--font-size-body); text-align:center; width:100%;">
-                <input type="text" placeholder="#" value="${idx + 1}" readonly style="padding:6px 4px; border-radius:6px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.02); color:rgba(255,255,255,0.5); font-size:var(--font-size-body); text-align:center;">
-                <button class="delete-chapter" style="background:transparent; border:none; color:var(--color-error); cursor:pointer; font-size:16px; padding:4px;">
-                  <i class="fas fa-trash-alt"></i>
-                </button>
-              </div>
-            `).join('')}
+          <div class="data-table">
+            <div class="data-table-head chapters-grid">
+              <span>Título</span>
+              <span style="text-align:center;">Inicio</span>
+              <span style="text-align:center;">Fin</span>
+              <span style="text-align:center;">#</span>
+              <span></span>
+            </div>
+            <div id="edit-chapters-list">
+              ${chapters.map((chapter, idx) => `
+                <div class="chapter-row" data-idx="${idx}">
+                  <input type="text" placeholder="Título" value="${escapeMarkup(chapter.title || '')}">
+                  <input type="text" placeholder="Inicio" value="${OMC.utils.formatTime(chapter.start)}" style="text-align:center;">
+                  <input type="text" placeholder="Fin" value="${OMC.utils.formatTime(chapter.end)}" style="text-align:center;">
+                  <input type="text" placeholder="#" value="${idx + 1}" readonly>
+                  <button class="delete-chapter" type="button" title="Quitar pista" aria-label="Quitar pista">
+                    <i class="fas fa-trash-alt"></i>
+                  </button>
+                </div>
+              `).join('')}
+            </div>
           </div>
-        </div>
+        </section>
       `;
     }
 
     if (isPlaylist && entries.length > 0) {
       html += `
-        <div style="margin-top:8px; background:rgba(0,0,0,0.15); border-radius:8px; padding:12px; max-height:240px; overflow-y:auto;">
-          <div style="display:grid; grid-template-columns: 0.4fr 2.6fr; gap:8px; padding:4px 8px; margin-bottom:6px; color:rgba(255,255,255,0.5); font-size:var(--font-size-caption); font-weight:600; border-bottom:1px solid rgba(255,255,255,0.04);">
-            <span>Nº</span>
-            <span>Título</span>
+        <section class="modal-section">
+          <div class="modal-section-head">
+            <h3><span class="step-badge">3</span> Pistas de la playlist</h3>
+            <span class="modal-hint">${entries.length} pista(s)</span>
           </div>
-          <div id="edit-playlist-entries">
-            ${entries.map((entry, idx) => `
-              <div class="playlist-entry-row" data-idx="${idx}" style="display:grid; grid-template-columns: 0.4fr 2.6fr; gap:8px; align-items:center; margin-bottom:4px;">
-                <span style="color:rgba(255,255,255,0.5); font-size:var(--font-size-body); text-align:center;">${idx + 1}</span>
-                <input type="text" placeholder="Título de la pista" value="${escapeMarkup(entry.title || '')}" style="padding:6px 8px; border-radius:6px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.04); color:var(--color-text); font-size:var(--font-size-body); width:100%;">
-              </div>
-            `).join('')}
+          <div class="data-table">
+            <div class="data-table-head playlist-grid">
+              <span style="text-align:center;">Nº</span>
+              <span>Título</span>
+            </div>
+            <div id="edit-playlist-entries">
+              ${entries.map((entry, idx) => `
+                <div class="playlist-entry-row" data-idx="${idx}">
+                  <span class="playlist-entry-index">${idx + 1}</span>
+                  <input type="text" placeholder="Título de la pista" value="${escapeMarkup(entry.title || '')}">
+                </div>
+              `).join('')}
+            </div>
           </div>
-        </div>
+        </section>
       `;
     }
 
     html += `
-      <div class="modal-actions" style="justify-content:flex-end; margin-top:16px;">
-        <button id="modal-save" class="btn btn-success"><i class="fas fa-save"></i> GUARDAR</button>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-footer-info" id="modal-footer-info">Los cambios se aplican al guardar</span>
+        <div class="modal-toolbar-actions">
+          <button id="modal-cancel" class="btn btn-secondary" type="button">Cancelar</button>
+          <button id="modal-save" class="btn btn-success" type="button"><i class="fas fa-save"></i> Guardar cambios</button>
+        </div>
       </div>
     `;
 
     elements.modalContent.innerHTML = html;
-
-    document.getElementById('modal-close-x').addEventListener('click', closeModals);
-    document.getElementById('modal-save').addEventListener('click', saveEdit);
-    document.getElementById('btn-cover').addEventListener('click', selectCoverFile);
-
-    document.querySelectorAll('.delete-chapter').forEach(btn => {
-      btn.addEventListener('click', function() {
-        const row = this.closest('.chapter-row');
-        if (row) {
-          row.remove();
-          renumberChapterRows();
-        }
-      });
-    });
-
     if (hasChapters) renumberChapterRows();
   }
 
   function renumberChapterRows() {
-    const rows = document.querySelectorAll('#edit-chapters-list .chapter-row');
+    const rows = elements.modalContent.querySelectorAll('#edit-chapters-list .chapter-row');
     rows.forEach((row, idx) => {
       const trackInput = row.querySelector('input[placeholder="#"]');
       if (trackInput) trackInput.value = idx + 1;
@@ -1251,73 +1193,54 @@ const ModalManager = (() => {
   function saveEdit() {
     if (!itemToEdit) return;
     const item = itemToEdit;
-    const isPlaylist = item.isPlaylist || false;
-    const hasChapters = !isPlaylist && item.chapters && item.chapters.length > 0;
+    const isPlaylist = Boolean(item.isPlaylist);
+    const hasChapters = !isPlaylist && Array.isArray(item.chapters) && item.chapters.length > 0;
+    const value = (id) => (document.getElementById(id)?.value || '').trim();
 
-    const artist = document.getElementById('edit-artist')?.value.trim() || '';
-    const album = document.getElementById('edit-album')?.value.trim() || '';
-    const albumArtist = document.getElementById('edit-albumartist')?.value.trim() || '';
-    const genre = document.getElementById('edit-genre')?.value.trim() || '';
-    const year = document.getElementById('edit-year')?.value.trim() || '';
-    const collaboratorGlobal = document.getElementById('edit-collaborator')?.value.trim() || '';
-
-    let updatedItem = {
-      artist: artist || item.artist,
-      album: album || item.album,
-      albumArtist: albumArtist || item.albumArtist,
-      genre: genre || item.genre,
-      year: year || item.year,
-      collaborators: collaboratorGlobal || item.collaborators,
+    const updatedItem = {
+      artist: value('edit-artist') || item.artist,
+      album: value('edit-album') || item.album,
+      albumArtist: value('edit-albumartist') || item.albumArtist,
+      genre: value('edit-genre') || item.genre,
+      year: value('edit-year') || item.year,
+      collaborators: value('edit-collaborator') || item.collaborators,
     };
 
     const coverPath = document.getElementById('edit-cover-path')?.value;
     if (coverPath) updatedItem.customCoverPath = coverPath;
 
     if (hasChapters) {
-      const chapterRows = document.querySelectorAll('#edit-chapters-list .chapter-row');
       const newChapters = [];
-      chapterRows.forEach((row, idx) => {
+      elements.modalContent.querySelectorAll('#edit-chapters-list .chapter-row').forEach((row, idx) => {
         const titleInput = row.querySelector('input[placeholder="Título"]');
-        const startInput = row.querySelector('input[placeholder="Inicio"]');
-        const endInput = row.querySelector('input[placeholder="Fin"]');
-        if (titleInput && titleInput.value.trim()) {
-          const start = OMC.utils.parseTime(startInput?.value || '0');
-          const end = OMC.utils.parseTime(endInput?.value || '0');
-          newChapters.push({
-            title: titleInput.value.trim(),
-            collaborator: '',
-            trackNumber: (idx + 1).toString(),
-            start: start,
-            end: end,
-            isSelected: true,
-            videoUrl: item.chapters[idx]?.videoUrl || '',
-          });
-        }
+        if (!titleInput || !titleInput.value.trim()) return;
+        newChapters.push({
+          title: titleInput.value.trim(),
+          collaborator: '',
+          trackNumber: String(idx + 1),
+          start: OMC.utils.parseTime(row.querySelector('input[placeholder="Inicio"]')?.value || '0'),
+          end: OMC.utils.parseTime(row.querySelector('input[placeholder="Fin"]')?.value || '0'),
+          isSelected: true,
+          videoUrl: item.chapters[idx]?.videoUrl || '',
+        });
       });
       updatedItem.chapters = newChapters;
       updatedItem.splitChapters = newChapters.length > 0;
     }
 
     if (isPlaylist) {
-      const entryRows = document.querySelectorAll('#edit-playlist-entries .playlist-entry-row');
       const newEntries = [];
-      entryRows.forEach((row, idx) => {
+      elements.modalContent.querySelectorAll('#edit-playlist-entries .playlist-entry-row').forEach((row, idx) => {
         const titleInput = row.querySelector('input[placeholder="Título de la pista"]');
-        if (titleInput && titleInput.value.trim()) {
-          newEntries.push({
-            title: titleInput.value.trim(),
-            ...(item.entries[idx] || {})
-          });
-        }
+        if (!titleInput || !titleInput.value.trim()) return;
+        newEntries.push({ ...(item.entries[idx] || {}), title: titleInput.value.trim() });
       });
       updatedItem.entries = newEntries;
     }
 
     if (!hasChapters && !isPlaylist) {
-      const title = document.getElementById('edit-title')?.value.trim() || '';
-      const trackNumber = document.getElementById('edit-track')?.value.trim() || '';
-      updatedItem.title = title || item.title;
-      updatedItem.trackNumber = trackNumber || item.trackNumber;
+      updatedItem.title = value('edit-title') || item.title;
+      updatedItem.trackNumber = value('edit-track') || item.trackNumber;
       updatedItem.chapters = [];
       updatedItem.splitChapters = false;
     }
@@ -1329,42 +1252,45 @@ const ModalManager = (() => {
   }
 
   // ============================================================
-  //  SELECCIONAR PORTADA
+  //  SELECCIONAR PORTADA (modal de edición)
   // ============================================================
   async function selectCoverFile() {
-    const result = await api.dialog.selectFile();
-    if (result) {
-      const filename = result.split('/').pop();
-      document.getElementById('cover-filename').textContent = filename;
+    try {
+      const result = await api.dialog.selectFile();
+      if (!result) return;
+
+      const filename = basename(result);
+      const label = document.getElementById('cover-filename');
+      if (label) label.textContent = filename;
+
       let hidden = document.getElementById('edit-cover-path');
       if (!hidden) {
         hidden = document.createElement('input');
         hidden.id = 'edit-cover-path';
         hidden.type = 'hidden';
-        const modalContent = document.getElementById('modal-content');
-        if (modalContent) modalContent.appendChild(hidden);
+        elements.modalContent.appendChild(hidden);
       }
       hidden.value = result;
-      Toast.show('Portada seleccionada', 'success');
+      Toast.show('Portada seleccionada.', 'success');
       console.log('🖼️ Portada seleccionada:', filename);
+    } catch (err) {
+      Toast.error('No se pudo seleccionar la portada', err.message);
     }
   }
 
   // ============================================================
-  //  MOSTRAR/CERRAR MODALES
+  //  CERRAR
   // ============================================================
-  function showModal(type) {
-    elements.modalOverlay.classList.add('active');
-    if (type === 'add') renderAddModal();
-    else if (type === 'edit') renderEditModal();
-  }
-
   function closeModals() {
+    if (!elements.modalOverlay) return;
     elements.modalOverlay.classList.remove('active');
-    elements.modalContent.innerHTML = '';
-    itemToEdit = null;
+    elements.modalOverlay.setAttribute('aria-hidden', 'true');
+    if (elements.modalContent) elements.modalContent.innerHTML = '';
+    // El modal de capítulos usa la clase .active del CSS (z-index propio)
     const chapterOverlay = document.getElementById('chapter-modal-overlay');
-    if (chapterOverlay) chapterOverlay.style.display = 'none';
+    if (chapterOverlay) chapterOverlay.classList.remove('active');
+    itemToEdit = null;
+    clearTimeout(urlDebounce);
     console.log('🔒 Modal cerrado');
   }
 
